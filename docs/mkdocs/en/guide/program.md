@@ -270,6 +270,27 @@ identify the physical resources. The
 [Hamiltonian-emulation chapter](hamiltonian-emulation.md) visualizes these
 controls as waveforms and timelines instead.
 
+## Save and reload a Program
+
+[`to_json`][fatqat.Program.to_json] writes a Program as JSON text, and
+[`Program.from_json`][fatqat.Program.from_json] reads it back. Unlike OpenQASM
+export, nothing is lost: qudit registers, custom operations, conditions, and
+unbound parameters all come back. Pass your parameter objects when loading so
+you can bind the restored Program with them:
+
+```pycon
+>>> text = template.to_json()
+>>> restored = fq.Program.from_json(text, parameters=[theta])
+>>> restored.assign_parameters({theta: np.pi}).instructions[0].operation
+RY(theta=3.141592653589793)
+```
+
+To keep a Program in a file, write the text with
+`Path("program.json").write_text(text)` and read it back with `read_text()`. A
+custom operation is saved by its module and class name, so the package that
+defines it must be installed where you load the file. See
+[Program files](../api/program-files.md) for details.
+
 ## Understand validation
 
 `Program` validates structure as you build it: references must belong to the

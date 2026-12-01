@@ -14,6 +14,13 @@ Python. If you already have OpenQASM source, choose the OpenQASM entry point for
 your target. [Compiler pipelines](compiler-pipelines.md) lists the inputs each
 entry point accepts.
 
+## Program files
+
+[`Program.to_json()`][fatqat.Program.to_json] and
+[`Program.from_json()`][fatqat.Program.from_json] save and load programs in
+FatQat's [native format](program-files.md). The schema may change between
+releases.
+
 ## Custom backends { #direct-construction }
 
 An implementation of [`Backend`][fatqat.Backend] puts its output fields in a
