@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import combinations
+from collections.abc import Iterable
 from typing import Any, Mapping, TypeVar
 
 from ._parameter_binding import (
     _normalize_parameter_mapping,
     _replace_parameterized_instructions,
 )
+from ._serialization import _add_program_type, _from_json, _to_json
 from .operations import Measurement, Operation
 from .parameters import Parameter, ParameterVector
 from .registers import (
@@ -718,6 +720,95 @@ class Program:
         """Create an uninitialized instance for the trusted copy path."""
         return Program.__new__(Program)
 
+    def to_json(self, *, indent: int | None = None) -> str:
+        """Save this program as JSON text.
+
+        The text keeps registers, operations, conditions, measurements,
+        unbound parameters, and metadata. Read it back with
+        `Program.from_json`. Custom operations need no setup: they are saved
+        by module and class name, so the class must be a dataclass defined at
+        module level. The format is experimental and may change between
+        releases.
+
+        Args:
+            indent: Indentation for the JSON text. The default ``None`` writes
+                compact text.
+
+        Returns:
+            The JSON text.
+
+        Raises:
+            TypeError: If a value in the program cannot be saved, such as an
+                object that is not a dataclass or a class defined inside a
+                function, or if the program is a `Program` subclass other than
+                `LogicalProgram`. The message says where the value is.
+
+        Examples:
+            >>> import fatqat as fq
+            >>> import fatqat.operations as ops
+            >>> program = fq.Program(2, 2)
+            >>> program.add(ops.H, 0)
+            >>> program.add(ops.CX, (0, 1))
+            >>> program.measure_all()
+            >>> loaded = fq.Program.from_json(program.to_json())
+            >>> len(loaded.instructions)
+            3
+        """
+        return _to_json(self, indent)
+
+    @classmethod
+    def from_json(
+        cls,
+        text: str | bytes,
+        *,
+        parameters: Iterable[Parameter | ParameterVector] = (),
+    ) -> "Program":
+        """Load a program from text written by `Program.to_json`.
+
+        The loaded program goes through the same checks as one built in
+        Python. Loading imports the modules that define custom operations, so
+        their packages must be installed, and you should only load text from
+        sources you trust. A field added to a custom operation after the text
+        was written takes its default value.
+
+        Parameters that were the same object when saved are the same object
+        after loading. They are new `Parameter` objects unless you supply your
+        own through ``parameters``.
+
+        Args:
+            text: JSON text produced by `Program.to_json`.
+            parameters: `Parameter` and `ParameterVector` objects to reuse,
+                matched by name. An element of a vector matches by its name,
+                such as ``"angles[0]"``. The default supplies none.
+
+        Returns:
+            A new program of the saved type: a `LogicalProgram` if one was
+            saved, otherwise a `Program`.
+
+        Raises:
+            TypeError: If ``parameters`` contains something other than a
+                `Parameter` or `ParameterVector`.
+            ValueError: If the text is not a FatQat program this release can
+                read, a custom operation cannot be imported or no longer
+                matches its saved fields, a supplied parameter name is
+                ambiguous, ``LogicalProgram.from_json`` is given a plain
+                `Program`, or the loaded program fails validation. The message
+                says where the problem is.
+
+        Examples:
+            Bind a loaded program with the parameter that built it:
+
+            >>> import fatqat as fq
+            >>> import fatqat.operations as ops
+            >>> theta = fq.Parameter("theta")
+            >>> program = fq.Program(1)
+            >>> program.add(ops.RX(theta), 0)
+            >>> loaded = fq.Program.from_json(program.to_json(), parameters=[theta])
+            >>> loaded.assign_parameters({theta: 0.5}).instructions[0].operation
+            RX(theta=0.5)
+        """
+        return _from_json(text, cls, parameters)
+
     def assign_parameters(
         self,
         values: Mapping[Parameter | ParameterVector, object],
@@ -788,3 +879,6 @@ class Program:
         """
         operations = _replace_parameterized_instructions(self._instructions, values)
         return self._copy_with_operations(operations)
+
+
+_add_program_type(Program)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import ClassVar, Mapping, cast
 
 from . import operations as ops
+from ._serialization import _add_program_type
 from .operations import Operation
 from .parameters import Parameter, ParameterVector
 from .program import ConditionInput, Program
@@ -185,3 +186,6 @@ class LogicalProgram(Program):
 
     def _new_copy(self) -> LogicalProgram:
         return LogicalProgram.__new__(LogicalProgram)
+
+
+_add_program_type(LogicalProgram)
