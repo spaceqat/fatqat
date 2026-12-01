@@ -238,24 +238,24 @@ _ATOMS_V1 = """
 def test_loading_after_a_custom_class_changes(
     tmp_path, monkeypatch, new_source, outcome
 ):
+    # Each package version lives in its own folder, as after an upgrade, so
+    # the second import cannot reuse bytecode cached for the first.
     module_name = "fatqat_test_changing_atoms"
-    module_file = tmp_path / f"{module_name}.py"
-    module_file.write_text(textwrap.dedent(_ATOMS_V1))
-    monkeypatch.syspath_prepend(str(tmp_path))
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    (old / f"{module_name}.py").write_text(textwrap.dedent(_ATOMS_V1))
+    if new_source is not None:
+        (new / f"{module_name}.py").write_text(textwrap.dedent(new_source))
+    monkeypatch.syspath_prepend(str(old))
     monkeypatch.delitem(sys.modules, module_name, raising=False)
-    # A rewrite of equal size within the same second would otherwise reuse
-    # the cached bytecode of the first version.
-    monkeypatch.setattr(sys, "dont_write_bytecode", True)
     program = fq.Program(1)
     program.add(importlib.import_module(module_name).Load(2.0), 0)
     text = program.to_json()
 
-    if new_source is None:
-        module_file.unlink()
-    else:
-        module_file.write_text(textwrap.dedent(new_source))
+    sys.path.remove(str(old))
+    monkeypatch.syspath_prepend(str(new))
     del sys.modules[module_name]
-    importlib.invalidate_caches()
 
     if outcome.startswith("x="):
         assert outcome in repr(fq.Program.from_json(text).instructions[0].operation)
