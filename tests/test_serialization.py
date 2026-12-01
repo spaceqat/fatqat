@@ -243,6 +243,9 @@ def test_loading_after_a_custom_class_changes(
     module_file.write_text(textwrap.dedent(_ATOMS_V1))
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, module_name, raising=False)
+    # A rewrite of equal size within the same second would otherwise reuse
+    # the cached bytecode of the first version.
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
     program = fq.Program(1)
     program.add(importlib.import_module(module_name).Load(2.0), 0)
     text = program.to_json()
