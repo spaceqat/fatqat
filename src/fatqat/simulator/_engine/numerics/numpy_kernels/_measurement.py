@@ -13,29 +13,16 @@ def _strides(dims: Sequence[int]) -> list[int]:
     return strides
 
 
-def _measured_keep_mask(
-    idx: int, subsystems: Sequence[int], dims: Sequence[int], size: int
-) -> np.ndarray:
-    """Boolean mask over flat basis states matching ``idx``'s measured digits.
-
-    The projector core both collapse kernels share: an entry is kept when every
-    measured subsystem's little-endian digit equals the corresponding digit of
-    the sampled index ``idx``.
-    """
-    subsystems = list(subsystems)
-    if len(set(subsystems)) == len(dims):
-        keep = np.zeros(size, dtype=bool)
-        keep[idx] = True
-        return keep
+def _measured_slice(
+    idx: int, subsystems: Sequence[int], dims: Sequence[int]
+) -> tuple[slice, ...]:
+    """Select the sampled digits in a tensor shaped like ``reversed(dims)``."""
+    selection = [slice(None)] * len(dims)
     strides = _strides(dims)
-    basis = np.arange(size)
-    # One (N, m) broadcast instead of m separate O(N) passes: fold every measured
-    # subsystem's stride and modulus into a single vectorized divide/mod/compare.
-    stride_arr = np.array([strides[q] for q in subsystems])
-    dim_arr = np.array([dims[q] for q in subsystems])
-    digits = (basis[:, None] // stride_arr) % dim_arr
-    idx_digits = (idx // stride_arr) % dim_arr
-    return np.all(digits == idx_digits, axis=1)
+    for q in subsystems:
+        digit = (idx // strides[q]) % dims[q]
+        selection[-1 - q] = slice(digit, digit + 1)
+    return tuple(selection)
 
 
 def _statevector_probabilities(state: np.ndarray) -> np.ndarray:
@@ -52,11 +39,13 @@ def _project_statevector(
     dims: Sequence[int],
 ) -> np.ndarray:
     """Return a normalized physical projection without modifying the input."""
-    keep = _measured_keep_mask(idx, measured_subsystems, dims, len(state))
-    new = state.copy()
-    new[~keep] = 0.0
-    norm = np.linalg.norm(new)
-    return new / norm if norm > 0 else new
+    shape = tuple(reversed(dims))
+    selection = _measured_slice(idx, measured_subsystems, dims)
+    branch = state.reshape(shape)[selection]
+    norm = np.linalg.norm(branch)
+    projected = np.zeros(state.shape, dtype=state.dtype)
+    projected.reshape(shape)[selection] = branch / norm if norm > 0 else branch
+    return projected
 
 
 def _density_matrix_probabilities(rho: np.ndarray) -> np.ndarray:
@@ -75,10 +64,15 @@ def _project_density_matrix(
     dims: Sequence[int],
 ) -> np.ndarray:
     """Return a normalized physical projection without modifying the input."""
-    keep = _measured_keep_mask(idx, measured_subsystems, dims, rho.shape[0])
-    new = rho * keep[:, None] * keep[None, :]
-    trace = np.real(np.trace(new))
-    return new / trace if trace > 0 else new
+    shape = tuple(reversed(dims))
+    selection = _measured_slice(idx, measured_subsystems, dims)
+    trace = rho.diagonal().reshape(shape)[selection].real.sum()
+    # Fix the same measured digits on the ket and bra axes.
+    block = selection * 2
+    branch = rho.reshape(shape * 2)[block]
+    projected = np.zeros(rho.shape, dtype=rho.dtype)
+    projected.reshape(shape * 2)[block] = branch / trace if trace > 0 else branch
+    return projected
 
 
 def _sample_basis_indices(

@@ -60,6 +60,20 @@ def _msb_strides(dims):
     return [math.prod(dims[index + 1 :]) for index in range(len(dims))]
 
 
+def test_pauli_signs_include_high_bits_and_projector_weights():
+    # Sparse basis indices exercise wide masks without allocating a 2**41 ket.
+    z_mask = (1 << 40) | (1 << 17) | (1 << 8) | 1
+    indices = np.array([0, 2, 3, 6, 258, (1 << 17) + 3, z_mask + 2], dtype=np.int64)
+    expected = [
+        (-1) ** (int(i) & z_mask).bit_count() if i & 2 and not i & 4 else 0
+        for i in indices
+    ]
+    np.testing.assert_array_equal(
+        numpy_expectation._weights(indices, z_mask, zero_mask=4, one_mask=2),
+        expected,
+    )
+
+
 _N = 5
 _QUBITS = (2,) * _N
 _QUBIT_STRIDES = _msb_strides(_QUBITS)

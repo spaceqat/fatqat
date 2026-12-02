@@ -133,6 +133,31 @@ def test_degenerate_all_zero_channel_falls_back():
 # --- exact semantics ---
 
 
+@pytest.mark.parametrize("fixed", [False, True])
+@pytest.mark.parametrize("zero_branches", [False, True])
+def test_branch_at_cumulative_boundary_matches_weighted_choice(fixed, zero_branches):
+    from fatqat.simulator._engine.numerics.numpy_kernels._channel import (
+        _branch_cdf,
+        _draw_branch,
+        _draw_kraus_branch,
+    )
+
+    reference = np.random.default_rng(42)
+    sampler = np.random.default_rng(42)
+    boundary = np.random.default_rng(42).random()
+    weights = [boundary, 1 - boundary]
+    if zero_branches:
+        weights = [0.0, boundary, 0.0, 1 - boundary, 0.0]
+    probabilities = np.asarray(weights)
+    expected = reference.choice(len(weights), p=probabilities / probabilities.sum())
+    if fixed:
+        chosen = _draw_branch(_branch_cdf(probabilities), sampler)
+    else:
+        chosen = _draw_kraus_branch(weights, sampler)
+    assert chosen == expected
+    assert sampler.random() == reference.random()
+
+
 @pytest.mark.parametrize("runtime", RUNTIMES)
 @pytest.mark.parametrize(
     "string, expected_count", [("XI", (1, 0)), ("IX", (0, 1)), ("XX", (1, 1))]
