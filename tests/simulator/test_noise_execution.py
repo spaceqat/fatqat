@@ -146,10 +146,17 @@ def test_viewed_gate_resolves_a_channel_per_expanded_member():
     assert facts.has_channel is True
 
 
-def test_reset_attached_channels_reject_at_admission():
+def test_reset_attached_channel_acts_after_the_reset():
     noise = NoiseModel()
-    with pytest.raises(ValueError, match="Reset"):
-        noise.add(Depolarizing(p=0.1), operation=ops.Reset)
+    noise.add(Depolarizing(p=0.4), operation=ops.Reset)
+    backend = Simulator(method="density_matrix", noise=noise)
+    program = fq.Program(1)
+    program.add(ops.X, 0)
+    program.add(ops.Reset, 0)
+    result = backend.run(program, result_config={"counts": False, "final_state": True})
+    rho = result.result().get_density_matrix()
+    # the reset leaves |0>, then depolarizing moves p / 2 of it to |1>
+    assert np.real(np.diag(rho)) == pytest.approx([0.8, 0.2])
 
 
 # --- path classification ---

@@ -1572,12 +1572,22 @@ class Simulator:
                 if isinstance(step.operation, type(Barrier)):
                     continue
                 if isinstance(step.operation, type(Reset)):
-                    plan.append(
-                        planning._lower_reset(
-                            step,
+                    reset = planning._lower_reset(
+                        step,
+                        resource_layout,
+                        engine_allocation,
+                        classical_allocation,
+                    )
+                    plan.append(reset)
+                    plan.extend(
+                        planning._lower_channels(
+                            type(step.operation),
+                            step.targets,
+                            reset.condition,
                             resource_layout,
                             engine_allocation,
-                            classical_allocation,
+                            self._noise_model,
+                            self._impl_map,
                         )
                     )
                 else:

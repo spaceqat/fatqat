@@ -72,6 +72,13 @@ def test_noise_validation_rejects_unknown_background_sources(model, calibration)
         TransmonEmulator(model).validate_noise_model(noise)
 
 
+def test_noise_validation_rejects_reset_noise(model):
+    noise = NoiseModel()
+    noise.add(Depolarizing(rate=0.01), operation=ops.Reset)
+    with pytest.raises(BackendValidationError, match="a reset is instantaneous"):
+        TransmonEmulator(model).validate_noise_model(noise)
+
+
 def test_transmon_accepts_binary_and_eagerly_rejects_nonbinary_readout_confusion(
     model,
 ):

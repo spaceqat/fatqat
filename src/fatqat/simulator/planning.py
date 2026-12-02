@@ -168,7 +168,7 @@ def _lower_reset(
     engine_allocation: _EngineAllocation,
     classical_allocation: _ClassicalAllocation,
 ) -> ResetStep:
-    """Lower one ``Reset`` operation after admission rejected attached noise."""
+    """Lower one ``Reset`` operation; the caller lowers its attached noise."""
     return _lower_reset_boundary(
         step,
         resource_layout,
