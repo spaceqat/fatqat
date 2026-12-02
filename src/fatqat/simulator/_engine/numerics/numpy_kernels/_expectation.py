@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Sequence
+from math import prod
 from typing import NamedTuple
 
 import numpy as np
@@ -63,6 +64,9 @@ from .....observable import NumberOperator, Projector, _Factors, _Pauli
 
 # Digit-kernel factor kinds. Y flips like X and signs like Z.
 KIND_X, KIND_Y, KIND_Z, KIND_PROJECTOR, KIND_NUMBER = range(5)
+
+# The Pauli sign for each possible byte, indexed by its masked basis bits.
+_PARITY_SIGN = np.array([(-1.0) ** i.bit_count() for i in range(256)])
 
 
 def _weights(
@@ -73,18 +77,16 @@ def _weights(
     Combines the Z sign ``(-1)**popcount(index & z_mask)`` with the projector
     mask, which keeps only states whose bits match what the projectors select.
 
-    XOR-folding computes parity without requiring ``np.bitwise_count``, which
-    was added after the oldest NumPy supported by Numba 0.59. The sign is then
-    selected rather than computed arithmetically on an unsigned value.
+    Masks that fit in one byte index the sign table directly. For wider
+    masks, fold the upper bytes into the low byte before reading its sign.
     """
-    parity = np.asarray(index & z_mask, dtype=np.uint64)
-    parity = parity ^ (parity >> 32)
-    parity = parity ^ (parity >> 16)
-    parity = parity ^ (parity >> 8)
-    parity = parity ^ (parity >> 4)
-    parity = parity ^ (parity >> 2)
-    parity = parity ^ (parity >> 1)
-    weight = np.where(parity & 1, -1.0, 1.0)
+    masked = index & z_mask
+    if z_mask > 255:
+        masked ^= masked >> 32
+        masked ^= masked >> 16
+        masked ^= masked >> 8
+        masked &= 255
+    weight = _PARITY_SIGN[masked]
     if zero_mask or one_mask:
         keep = ((index & one_mask) == one_mask) & ((index & zero_mask) == 0)
         weight = weight * keep
@@ -288,9 +290,15 @@ def _view(
     flat: np.ndarray, start: int, shape: tuple[int, ...], steps: tuple[int, ...]
 ) -> np.ndarray:
     """Return a read-only view of ``flat`` from ``start`` with byte ``steps``."""
-    return np.lib.stride_tricks.as_strided(
-        flat[start:], shape=shape, strides=steps, writeable=False
+    view = np.ndarray(
+        shape,
+        dtype=flat.dtype,
+        buffer=flat,
+        offset=int(start) * flat.itemsize,
+        strides=steps,
     )
+    view.flags.writeable = False
+    return view
 
 
 def table_term(data: np.ndarray, term: _Layout, *, density: bool) -> complex:
@@ -373,7 +381,7 @@ def _expectation(
     size = data.shape[0]
     qubits = all(dim == 2 for dim in dims)
     qubit_kernel = qubit_density_matrix_term if density else qubit_statevector_term
-    tables = data.flags.c_contiguous
+    tables = data.flags.c_contiguous and size >= AMPLITUDES_PER_ROW
 
     @functools.cache
     def index() -> np.ndarray:
@@ -381,11 +389,17 @@ def _expectation(
         return np.arange(size)
 
     def term_value(factors: _Factors) -> complex:
-        term = _layout(factors, dims, strides)
-        if tables and term.rows * AMPLITUDES_PER_ROW <= size:
-            return table_term(data, term, density=density)
+        if tables:
+            rows = prod(
+                dims[q] for q, factor in factors if not isinstance(factor, Projector)
+            )
+            if rows * AMPLITUDES_PER_ROW <= size:
+                return table_term(
+                    data, _layout(factors, dims, strides), density=density
+                )
         if qubits:
             return qubit_kernel(data, index(), *_term_masks(factors, strides))
+        term = _layout(factors, dims, strides)
         return digit_term(
             data,
             index(),
