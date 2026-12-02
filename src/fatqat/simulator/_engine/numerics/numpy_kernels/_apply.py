@@ -46,13 +46,20 @@ def _apply_statevector(
     matrix: np.ndarray,
     targets: Sequence[int],
     dims: Sequence[int],
-    reversed_dims: tuple[int, ...],
 ) -> np.ndarray:
-    """Apply a local matrix using the caller's prepared subsystem dimensions."""
-    n = len(dims)
-    psi = state.reshape(reversed_dims)
-    target_axes = tuple(n - 1 - q for q in targets)
+    """Apply a local matrix to a flat, little-endian statevector."""
     m = np.asarray(matrix, dtype=complex)
+    if len(targets) == 1:
+        # Group amplitudes by the digits above and below the target.
+        stride = prod(dims[: targets[0]])
+        width = m.shape[1]
+        if stride == 1:
+            return (state.reshape(-1, width) @ m.T).reshape(-1)
+        blocks = state.reshape(-1, width, stride)
+        return _contract_local(m, blocks, (1,)).reshape(-1)
+    n = len(dims)
+    psi = state.reshape(tuple(reversed(dims)))
+    target_axes = tuple(n - 1 - q for q in targets)
     return _contract_local(m, psi, target_axes).reshape(-1)
 
 
@@ -120,9 +127,7 @@ def _apply_matrix_statevector(
     dims: Sequence[int],
 ) -> np.ndarray:
     """Apply one gate to a statevector from Python workflow operands."""
-    return _apply_statevector(
-        state, step.matrix, step.target_indices, dims, tuple(reversed(dims))
-    )
+    return _apply_statevector(state, step.matrix, step.target_indices, dims)
 
 
 def _apply_matrix_density_matrix(

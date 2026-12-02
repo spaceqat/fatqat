@@ -155,9 +155,7 @@ def _apply_channel_statevector(
     matrix = _sample_unitary(branches, rng)
     if matrix is None:
         return state
-    return _apply_statevector(
-        state, matrix, step.target_indices, dims, tuple(reversed(dims))
-    )
+    return _apply_statevector(state, matrix, step.target_indices, dims)
 
 
 def _apply_channel_density_matrix(
