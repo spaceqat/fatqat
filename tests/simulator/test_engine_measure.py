@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from fatqat.program import Program
+from fatqat.registers import ClassicalRegister, QuantumRegister
 from fatqat.simulator import Simulator
 import fatqat.operations as ops
 from fatqat.simulator._engine.numerics.numpy_kernels._measurement import (
@@ -51,3 +52,38 @@ def test_full_projection_produces_normalized_basis_state(outcome):
     expected = np.zeros(4, dtype=complex)
     expected[outcome] = 1
     assert np.allclose(projected, expected)
+
+
+@pytest.mark.parametrize("method", ["SV", "DM"])
+def test_partial_measurement_preserves_mixed_dimension_coherence(method):
+    trit, bits = QuantumRegister(1, dim=3), QuantumRegister(2)
+    bit_out, trit_out = ClassicalRegister(1), ClassicalRegister(1, dim=3)
+    program = Program([trit, bits], [bit_out, trit_out])
+    program.measure((bits[1], trit[0]), (bit_out[0], trit_out[0]))
+    rng = np.random.default_rng(42)
+    initial = rng.normal(size=12) + 1j * rng.normal(size=12)
+    initial /= np.linalg.norm(initial)
+    result = (
+        Simulator(method, runtime="numpy")
+        .run(
+            program,
+            initial_state=initial,
+            shots=1,
+            execution_config={"seed": 7},
+            result_config={"final_state": True, "counts": True},
+        )
+        .result()
+    )
+
+    # Public basis order is (trit, unmeasured bit, measured bit).
+    bit, digit = next(iter(result.get_counts_as_tuples()))
+    first = 4 * digit + bit
+    expected = np.zeros_like(initial)
+    expected[[first, first + 2]] = initial[[first, first + 2]]
+    expected /= np.linalg.norm(expected)
+    if method == "SV":
+        np.testing.assert_allclose(result.get_statevector(), expected)
+    else:
+        np.testing.assert_allclose(
+            result.get_density_matrix(), np.outer(expected, expected.conj())
+        )
