@@ -17,10 +17,37 @@ from ._apply import (
     _apply_superoperator,
 )
 
-# What `_sampled_unitary_branches` resolves a channel step to: branch
-# probabilities, unit-norm operators, identity flags - or None for a channel
-# that must be weighed against the state.
+# Cumulative probabilities, unit-norm operators, and identity flags.
 _Branches = tuple[np.ndarray, tuple[np.ndarray, ...], tuple[bool, ...]] | None
+
+
+def _branch_cdf(weights: np.ndarray) -> np.ndarray:
+    """Prepare the same cumulative probabilities as a normalized weighted choice."""
+    cdf = weights / weights.sum()
+    cdf.cumsum(out=cdf)
+    if cdf[-1] > 0.0:
+        cdf /= cdf[-1]
+    return cdf
+
+
+def _draw_branch(cdf: np.ndarray, rng: np.random.Generator) -> int:
+    """Choose the first branch whose cumulative probability exceeds the draw."""
+    if cdf[-1] != 1.0:
+        # Nonnegative norms with an invalid total normalize to zeros or NaNs.
+        # Let NumPy report the same error before consuming a random number.
+        return int(rng.choice(len(cdf), p=cdf))
+    return int(cdf.searchsorted(rng.random(), side="right"))
+
+
+def _draw_kraus_branch(norms: list[float], rng: np.random.Generator) -> int:
+    """A two-operator channel needs only one interval boundary."""
+    if len(norms) == 2:
+        total = norms[0] + norms[1]
+        if 0.0 < total < np.inf:
+            first, second = norms[0] / total, norms[1] / total
+            # Match weighted choice's final normalization of its cumulative sum.
+            return int(rng.random() >= first / (first + second))
+    return _draw_branch(_branch_cdf(np.asarray(norms)), rng)
 
 
 class _ChannelRouteCache:
@@ -49,6 +76,9 @@ class _ChannelRouteCache:
         if cached is not None and cached[0] is step:
             return cached[1]
         branches = _sampled_unitary_branches(step.kraus_ops)
+        if branches is not None:
+            weights, unitaries, identities = branches
+            branches = _branch_cdf(weights), unitaries, identities
         self._entries[id(step)] = (step, branches)
         return branches
 
@@ -66,11 +96,10 @@ def _apply_kraus_jump(
     moved = source.reshape(tuple(reversed(dims))).transpose(order)
     columns = moved.reshape(kraus_ops[0].shape[1], -1)
     branches = [np.asarray(kraus, dtype=complex) @ columns for kraus in kraus_ops]
-    norms = np.array([np.real(np.vdot(b, b)) for b in branches])
-    # CPTP guarantees the norms sum to <psi|psi> = 1; renormalize anyway so
-    # rng.choice never rejects the distribution over float round-off.
-    chosen = int(rng.choice(len(branches), p=norms / norms.sum()))
-    branch = branches[chosen] / np.sqrt(norms[chosen])
+    norms = [np.vdot(b, b).real for b in branches]
+    chosen = _draw_kraus_branch(norms, rng)
+    branch = branches[chosen]
+    branch /= np.sqrt(norms[chosen])
     return branch.reshape(moved.shape).transpose(restore).reshape(source.shape)
 
 
@@ -97,8 +126,8 @@ def _sample_unitary(
     Returned operators are already unit-norm; identity branches need no
     state access, application, or defensive copy.
     """
-    probabilities, unitaries, identities = branches
-    chosen = int(rng.choice(len(probabilities), p=probabilities / probabilities.sum()))
+    cdf, unitaries, identities = branches
+    chosen = _draw_branch(cdf, rng)
     if identities[chosen]:
         return None
     return unitaries[chosen]
