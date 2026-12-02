@@ -221,6 +221,29 @@ def test_density_matrix_channel_is_exact():
     assert np.allclose(result.get_density_matrix(), expected)
 
 
+def test_numpy_qubit_channel_preserves_complex_coherences():
+    class PhasedDamping(Channel):
+        """Damp the excited level and rotate the surviving amplitude."""
+
+    kraus = (np.diag([1, 0.8j]), np.array([[0, 0.6], [0, 0]]))
+    channel_map = default_matrix_implementation_map()
+    channel_map.add(PhasedDamping, lambda channel, *, targets: kraus)
+    noise = NoiseModel()
+    noise.add(PhasedDamping(), operation=ops.CX, target_positions=1)
+    program = fq.Program(2)
+    program.add(ops.H, 0)
+    program.add(ops.CX, (0, 1))
+    backend = Simulator(
+        "DM", runtime="numpy", noise=noise, implementation_map=channel_map
+    )
+
+    result = backend.run(program).result().get_density_matrix()
+    no_jump = np.array([1, 0, 0, 0.8j]) / np.sqrt(2)
+    jump = np.array([0, 0, 0.6, 0]) / np.sqrt(2)
+    expected = np.outer(no_jump, no_jump.conj()) + np.outer(jump, jump)
+    np.testing.assert_allclose(result, expected)
+
+
 def test_transition_relaxation_distinguishes_sequential_and_shared_jumps():
     qreg = fq.QuantumRegister(1, dim=3)
     program = fq.Program([qreg])
