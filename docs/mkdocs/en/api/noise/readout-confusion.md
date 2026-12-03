@@ -42,11 +42,17 @@ Readout confusion always applies at measurement in
 ```python
 import fatqat as fq
 
+program = fq.Program(1, 1)
+program.measure_all()
+q = program.quantum_registers[0]
+
 confusion = fq.noise.ReadoutConfusion([[0.98, 0.04], [0.02, 0.96]])
 noise = fq.NoiseModel()
-noise.add(confusion, targets="q0")
+noise.add(confusion, targets=q[0])
 ```
 
+The reference `q[0]` follows the first logical qubit. A string such as
+`"q0"` selects a physical device label and requires a layout with that label.
 For target selectors and overlapping rules, see
 [`NoiseModel.add()`][fatqat.NoiseModel.add].
 
