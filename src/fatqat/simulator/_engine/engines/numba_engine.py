@@ -31,8 +31,8 @@ Kronecker product preserves structure (see below).
   declared identity transfers to its super-operator: a declared-dense key skips
   the scan, everything else takes one scan of the super-operator, cached per
   step. ``4^n`` is memory-bound and each gate is one pass, so DM parallelizes
-  later than the statevector path (`_MIN_SIZE_TO_THREAD_DM`). Reset stays the
-  NumPy partial-trace numerical function.
+  later than the statevector path (`_MIN_SIZE_TO_THREAD_DM`). Reset traces matching target indices
+  directly in the density matrix.
 
 `NumbaFixedPhotonEngine` is `NumpyFixedPhotonEngine` with Numba gate and
 measurement functions that walk the rows one at a time; `LOSimulator` alone
@@ -137,6 +137,7 @@ from ..numerics.numba_kernels._measurement import (
     _project_density_matrix,
     _sample_basis_indices,
     _reset_statevector,
+    _reset_density_matrix,
 )
 from ..numerics.numba_kernels._matrix_cache import (
     _MatrixStructureCache,
@@ -163,7 +164,7 @@ from ..numerics.numba_kernels._fixed_photon import (
     _project_fixed_photon_numba,
 )
 from ..numerics.numpy_kernels._fixed_photon import _fixed_photon_probabilities
-from ..numerics.numpy_kernels._reset import _reset_density_matrix, _reset_superoperator
+from ..numerics.numpy_kernels._reset import _reset_superoperator
 from ..binding import _bind_parameter_batch
 from ..numerics.numba_kernels._expectation import (
     expectation_density_matrix,
@@ -583,8 +584,6 @@ class NumbaDMEngine(_NdarrayEngine):
 
     Binds Numba numerical functions to the shared Python workflow. Execution
     runs within the selected thread scope; density-matrix fusion is unsupported.
-    Reset keeps the NumPy partial-trace numerical function (see
-    the module docstring).
 
     Both a gate and a channel apply as one super-operator pass over
     ``vec(rho)`` (module docstring). The superoperator cache is the density-matrix

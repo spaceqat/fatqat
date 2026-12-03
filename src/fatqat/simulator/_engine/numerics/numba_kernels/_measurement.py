@@ -8,7 +8,8 @@ from math import sqrt
 import numpy as np
 from numba import njit
 
-from ._layouts import _build_measurement_layout
+from ._apply import _spread_base
+from ._layouts import _build_apply_layout, _build_measurement_layout
 
 # --- shared sampling ---
 
@@ -279,6 +280,32 @@ def _project_density_matrix_strided(
     return out
 
 
+@njit(cache=True)
+def _dm_reset_kernel(
+    rho: np.ndarray,
+    offsets: np.ndarray,
+    comp_strides: np.ndarray,
+    comp_dims: np.ndarray,
+    count: int,
+) -> np.ndarray:
+    """Trace equal target digits and write the surviving block at target zero."""
+    bases = np.empty(count, dtype=np.int64)
+    digits = np.empty_like(comp_dims)
+    for i in range(count):
+        bases[i] = _spread_base(i, comp_strides, comp_dims, digits)
+
+    out = np.zeros_like(rho)
+    for row in bases:
+        for col in bases:
+            # The first offset is zero. Each other offset adds one trace branch.
+            value = rho[row, col]
+            for k in range(1, len(offsets)):
+                offset = offsets[k]
+                value += rho[row + offset, col + offset]
+            out[row, col] = value
+    return out
+
+
 # --- Runtime-facing measurement functions ---
 
 
@@ -321,3 +348,15 @@ def _reset_statevector(
     return _sv_reset_kernel(
         np.ascontiguousarray(state), strides, measured_dims, float(rng.random())
     )
+
+
+def _reset_density_matrix(
+    rho: np.ndarray,
+    indices: Sequence[int],
+    dims: Sequence[int],
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
+    """Reset deterministically using the physical layout on both matrix axes."""
+    assert len(indices) >= 1, "reset_subsystems requires at least one index"
+    offsets, strides, sizes, count, _ = _build_apply_layout(dims, indices)
+    return _dm_reset_kernel(rho, offsets, strides, sizes, count)
