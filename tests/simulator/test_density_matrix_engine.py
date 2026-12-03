@@ -10,7 +10,12 @@ from fatqat.simulator._engine.numerics.numpy_kernels._measurement import (
     _density_matrix_probabilities,
 )
 
-from fatqat.simulator._engine.numerics.numpy_kernels._reset import _reset_density_matrix
+from fatqat.simulator._engine.numerics.numpy_kernels._reset import (
+    _reset_density_matrix as numpy_reset,
+)
+from fatqat.simulator._engine.numerics.numba_kernels._measurement import (
+    _reset_density_matrix as numba_reset,
+)
 from fatqat.simulator._engine.engines.numpy_engine import NumpyDMEngine, NumpySVEngine
 from fatqat._backends.steps import ApplyMatrixStep
 
@@ -110,18 +115,32 @@ def test_measurement_counts_agree_with_collapsed_bell_state(runtime):
         assert np.allclose(result.get_density_matrix(), expected)
 
 
-def test_reset_is_deterministic_and_consumes_no_rng():
+@pytest.mark.parametrize("reset", [numpy_reset, numba_reset])
+def test_reset_is_deterministic_and_consumes_no_rng(reset):
     initial = _pure(np.array([1, 1]) / np.sqrt(2))
     for seed in (0, 1):
         rng = np.random.default_rng(seed)
-        state = _reset_density_matrix(initial, (0,), (2,), rng)
+        state = reset(initial, (0,), (2,), rng)
         assert np.allclose(state, _pure([1, 0]))
         assert rng.random() == np.random.default_rng(seed).random()
 
 
-def test_reset_grouped_multiple_subsystems():
-    rho = _reset_density_matrix(_pure([0, 0, 0, 1]), (0, 1), (2, 2))
+@pytest.mark.parametrize("reset", [numpy_reset, numba_reset])
+def test_reset_grouped_multiple_subsystems(reset):
+    rho = reset(_pure([0, 0, 0, 1]), (0, 1), (2, 2))
     assert np.allclose(rho, _pure([1, 0, 0, 0]))
+
+
+@pytest.mark.parametrize("reset", [numpy_reset, numba_reset])
+def test_reset_nonadjacent_mixed_dimensions_preserves_coherence(reset):
+    # Internal index = q0 + 3*q1 + 6*q2. Indices 0 and 3 share a reset
+    # branch, while 5 and 11 contribute separately to the q1=1 population.
+    psi = np.zeros(12, dtype=complex)
+    psi[[0, 3, 5, 11]] = np.array([1, 1j, 1, 1]) / 2
+    expected = np.zeros((12, 12), dtype=complex)
+    expected[np.ix_([0, 3], [0, 3])] = np.array([[1, -1j], [1j, 3]]) / 4
+    actual = reset(_pure(psi), (2, 0), (3, 2, 2))
+    np.testing.assert_allclose(actual, expected, atol=1e-14)
 
 
 def test_uninitialized_engine_raises():
