@@ -288,6 +288,51 @@ def test_zoned_plan_rejects_crosstalk_at_a_stale_position_after_a_move():
         verify_zoned_plan(plan)
 
 
+def test_zoned_plan_rejects_duplicate_initial_positions():
+    atoms = fq.QuantumRegister(2, name="atoms")
+    atom0, atom1 = atoms[0], atoms[1]
+    plan = ZonedPlan(
+        atoms=(atom0, atom1),
+        clbits=(),
+        initial_placement=((atom0, (0, 0)), (atom1, (0.0, 0.0))),
+        events=(),
+        terminal_measurements=(),
+    )
+
+    with pytest.raises(ValidationError, match="same position"):
+        verify_zoned_plan(plan)
+
+
+@pytest.mark.parametrize(
+    ("moved_atoms", "starts", "ends"),
+    (
+        ((0,), ((0.0, 0.0),), ((6.0, 0.0),)),
+        ((0, 1), ((0.0, 0.0), (6.0, 0.0)), ((12.0, 0.0), (12.0, 0.0))),
+    ),
+    ids=("onto-stationary-atom", "two-atoms-same-destination"),
+)
+def test_zoned_plan_rejects_move_leaving_two_atoms_at_same_position(
+    moved_atoms, starts, ends
+):
+    atoms = fq.QuantumRegister(2, name="atoms")
+    plan = _plan(
+        (atoms[0], atoms[1]),
+        (
+            MoveEvent(
+                "park",
+                tuple(atoms[index] for index in moved_atoms),
+                starts,
+                ends,
+                tuple(6.0 for _ in moved_atoms),
+                tuple(1.0 for _ in moved_atoms),
+            ),
+        ),
+    )
+
+    with pytest.raises(ValidationError, match="move leaves two atoms at the same"):
+        verify_zoned_plan(plan)
+
+
 def _plan(atoms, events):
     return ZonedPlan(
         atoms=atoms,

@@ -15,6 +15,139 @@ from copy import deepcopy
 from .placer import Placer
 
 
+def _assign_parking_run(
+    run: list[float | int],
+    blocked_xs: set[float | int],
+    parking_dist: float | int,
+    left: float | int,
+    right: float | int,
+) -> list[float | int] | None:
+    """Assign strictly increasing, unblocked parking x-positions inside ``(left, right)``."""
+    count = len(run)
+    assigned: list[float | int] = []
+    prev = left
+    fast_ok = True
+    for i, x in enumerate(run):
+        upper = run[i + 1] if i + 1 < count else right
+        if x not in blocked_xs and prev < x < upper:
+            assigned.append(x)
+            prev = x
+            continue
+        chosen: float | int | None = None
+        step = 1
+        while True:
+            cand_pos = x + step * parking_dist
+            cand_neg = x - step * parking_dist
+            in_pos = cand_pos < upper
+            in_neg = cand_neg > prev
+            if not in_pos and not in_neg:
+                break
+            if in_pos and cand_pos > prev and cand_pos not in blocked_xs:
+                chosen = cand_pos
+                break
+            if in_neg and cand_neg < upper and cand_neg not in blocked_xs:
+                chosen = cand_neg
+                break
+            step += 1
+        if chosen is None:
+            fast_ok = False
+            break
+        assigned.append(chosen)
+        prev = chosen
+    if fast_ok:
+        return assigned
+
+    if left == -math.inf and right == math.inf:
+        x0 = run[0]
+        if x0 not in blocked_xs:
+            first = x0
+        else:
+            step = 1
+            while True:
+                if x0 + step * parking_dist not in blocked_xs:
+                    first = x0 + step * parking_dist
+                    break
+                if x0 - step * parking_dist not in blocked_xs:
+                    first = x0 - step * parking_dist
+                    break
+                step += 1
+        out: list[float | int] = [first]
+        prev = first
+        for x in run[1:]:
+            k = math.floor((prev - x) / parking_dist) + 1
+            while x + k * parking_dist <= prev or (x + k * parking_dist) in blocked_xs:
+                k += 1
+            prev = x + k * parking_dist
+            out.append(prev)
+        return out
+
+    if left == -math.inf:
+        out = [0] * count
+        nxt = right
+        for i in range(count - 1, -1, -1):
+            x = run[i]
+            k = math.ceil((nxt - x) / parking_dist) - 1
+            while x + k * parking_dist >= nxt or (x + k * parking_dist) in blocked_xs:
+                k -= 1
+            nxt = x + k * parking_dist
+            out[i] = nxt
+        return out
+
+    out = []
+    prev = left
+    for x in run:
+        k = math.floor((prev - x) / parking_dist) + 1
+        while x + k * parking_dist <= prev or (x + k * parking_dist) in blocked_xs:
+            k += 1
+        cand = x + k * parking_dist
+        if cand >= right:
+            return None
+        out.append(cand)
+        prev = cand
+    return out
+
+
+def _choose_parking_columns(
+    all_aod_xs: list[float | int],
+    blocked_xs: set[float | int],
+    parking_dist: float | int,
+) -> dict[float | int, float | int]:
+    """Return collision-free, order-preserving parking x-shifts per blocked AOD column."""
+    moving = {x for x in all_aod_xs if x in blocked_xs}
+    if not moving:
+        return {}
+
+    count = len(all_aod_xs)
+    while True:
+        mapping: dict[float | int, float | int] = {}
+        expanded = False
+        i = 0
+        while i < count:
+            if all_aod_xs[i] not in moving:
+                i += 1
+                continue
+            j = i
+            while j < count and all_aod_xs[j] in moving:
+                j += 1
+            left = all_aod_xs[i - 1] if i > 0 else -math.inf
+            right = all_aod_xs[j] if j < count else math.inf
+            run = all_aod_xs[i:j]
+            assigned = _assign_parking_run(run, blocked_xs, parking_dist, left, right)
+            if assigned is None:
+                if i > 0:
+                    moving.add(all_aod_xs[i - 1])
+                if j < count:
+                    moving.add(all_aod_xs[j])
+                expanded = True
+                break
+            for x, nx in zip(run, assigned):
+                if nx != x:
+                    mapping[x] = nx
+            i = j
+        if not expanded:
+            return mapping
+
+
 class Router:
     """Per-stage placement (via ``Placer``) and AOD move planning; emits the instruction list."""
 
@@ -53,6 +186,13 @@ class Router:
         self.time_1q_gate = operation_duration.get("1qGate", 0.5)
 
         self.PARKING_DIST = routing_cfg.get("parking_dist", 1)
+        if (
+            isinstance(self.PARKING_DIST, bool)
+            or not isinstance(self.PARKING_DIST, (int, float))
+            or not math.isfinite(self.PARKING_DIST)
+            or self.PARKING_DIST <= 0
+        ):
+            raise ValueError("routing.parking_dist must be a positive finite number")
         self.movement_mode = movement_cfg.get("mode", "linear")
         self.movement_acceleration = movement_cfg.get("acceleration", 0.00275)
         self.movement_avg_velocity = movement_cfg.get("avg_velocity", 0.55)
@@ -307,43 +447,32 @@ class Router:
         parking_end_qubits = []
         tmp_begin_locs = deepcopy(self.current_mapping)
         tmp_end_locs = deepcopy(self.final_mapping)
-        while True:
-            activate_xs = [self.current_mapping[q][0] for q in aod_qubits]
-            activate_ys = [self.current_mapping[q][1] for q in aod_qubits]
-            aod_qubits_xys = [self.current_mapping[q] for q in aod_qubits]
-
-            activate_xys = [(x, y) for x in activate_xs for y in activate_ys]
-
-            col_xs = []
-            for x, y in activate_xys:
-                if (x, y) in self.current_mapping and (x, y) not in aod_qubits_xys:
-                    col_xs.append(x)
-            col_xs = sorted(set(col_xs))
-
-            parking_qs = [
-                aod_qubits[i]
-                for i in range(len(aod_qubits))
-                if activate_xs[i] in col_xs
-            ]
-
-            if parking_qs:
-                self.write_activate_instruction(parking_qs)
-                activated_qs += parking_qs
-                parking_qs = sorted(
-                    parking_qs, key=lambda x: self.current_mapping[x][0]
-                )
-                parking_idx = [
-                    -len(parking_qs) // 2 + i for i in range(len(parking_qs))
-                ]
-                for i, q in enumerate(parking_qs):
-                    tmp_begin_locs[q] = (
-                        tmp_begin_locs[q][0] + self.PARKING_DIST * parking_idx[i],
-                        tmp_begin_locs[q][1],
-                    )
-                    parking_end_qubits.append(q)
-                self.write_move_instruction(parking_qs, "Park", tmp_begin_locs)
-            else:
-                break
+        aod_set = set(aod_qubits)
+        activate_ys = {self.current_mapping[q][1] for q in aod_qubits}
+        blocked_xs = {
+            x
+            for q, (x, y) in enumerate(self.current_mapping)
+            if q not in aod_set and y in activate_ys
+        }
+        all_aod_xs = sorted({self.current_mapping[q][0] for q in aod_qubits})
+        park_x = _choose_parking_columns(all_aod_xs, blocked_xs, self.PARKING_DIST)
+        if park_x:
+            parking_qs = sorted(
+                (q for q in aod_qubits if self.current_mapping[q][0] in park_x),
+                key=lambda q: (
+                    self.current_mapping[q][0],
+                    self.current_mapping[q][1],
+                    q,
+                ),
+            )
+            to_activate = [q for q in parking_qs if q not in activated_qs]
+            if to_activate:
+                self.write_activate_instruction(to_activate)
+                activated_qs += to_activate
+            for q in parking_qs:
+                x, y = tmp_begin_locs[q]
+                tmp_begin_locs[q] = (park_x[x], y)
+            self.write_move_instruction(parking_qs, "Park", tmp_begin_locs)
 
         while True:
             add_activate = []
