@@ -239,6 +239,40 @@ def test_engine_keeps_disjoint_post_measurement_pulse_on_fast_path(model):
     assert runner.boundaries == [(MeasurementStep, 1.0)] * 2
 
 
+def test_engine_replays_stochastic_reset_and_shares_deterministic_reset(model):
+    plan = (
+        _physical_block(model, 1.0),
+        ResetStep((0,)),
+        MeasurementStep((1,), (0,)),
+    )
+
+    stochastic_runner = _FakeRunner()
+    PulseEngine(stochastic_runner).run(
+        plan, shots=3, n_clbits=1, rng=np.random.default_rng(7)
+    )
+    assert stochastic_runner.runs == [((0.0,), 1.0, (True,))] * 3
+    assert (
+        stochastic_runner.boundaries
+        == [
+            (ResetStep, 1.0),
+            (MeasurementStep, 1.0),
+        ]
+        * 3
+    )
+
+    deterministic_runner = _FakeRunner()
+    PulseEngine(deterministic_runner, stochastic_reset=False).run(
+        plan, shots=3, n_clbits=1, rng=np.random.default_rng(7)
+    )
+    assert deterministic_runner.runs == [((0.0,), 1.0, (True,))]
+    assert deterministic_runner.boundaries == [
+        (ResetStep, 1.0),
+        (MeasurementStep, 1.0),
+        (MeasurementStep, 1.0),
+        (MeasurementStep, 1.0),
+    ]
+
+
 class _TrajectoryRunner(_FakeRunner):
     def __init__(self):
         super().__init__()

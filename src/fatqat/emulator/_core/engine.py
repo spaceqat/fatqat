@@ -129,10 +129,15 @@ class PulseEngine:
     """
 
     def __init__(
-        self, runner: _PulseModelRunner, *, schedule_mode: SchedulingMode = "ASAP"
+        self,
+        runner: _PulseModelRunner,
+        *,
+        schedule_mode: SchedulingMode = "ASAP",
+        stochastic_reset: bool = True,
     ) -> None:
         self._runner = runner
         self._schedule_mode = _validate_schedule_mode(schedule_mode)
+        self._stochastic_reset = stochastic_reset
 
     def run(
         self,
@@ -145,13 +150,16 @@ class PulseEngine:
         """Execute a lowered plan and return one runner payload per shot.
 
         Static plans evolve once and replay only terminal measurement. Dynamic
-        plans (conditions, resets, or subsystem reuse after measurement) replay
-        the complete trajectory for each shot. The supplied generator is
-        shared in deterministic shot order.
+        plans (conditions, stochastic resets, or subsystem reuse after
+        measurement) replay the complete trajectory for each shot; deterministic
+        resets may share one evolution when measurements remain terminal. The
+        supplied generator is shared in deterministic shot order.
         """
         self._validate_run_request(shots, n_clbits)
         frozen_plan = tuple(plan)
-        is_dynamic, terminal_measurements = self._analyze_plan(frozen_plan)
+        is_dynamic, terminal_measurements = self._analyze_plan(
+            frozen_plan, stochastic_reset=self._stochastic_reset
+        )
         if is_dynamic:
             return self._run_per_shot(
                 frozen_plan, shots=shots, n_clbits=n_clbits, rng=rng
@@ -371,15 +379,22 @@ class PulseEngine:
     @staticmethod
     def _analyze_plan(
         plan: tuple[PulsePlanStep, ...],
+        *,
+        stochastic_reset: bool = True,
     ) -> tuple[bool, tuple[MeasurementStep, ...]]:
         """Return the shared terminal-measurement fast-path decision."""
         is_dynamic, measurements = _analyze_terminal_measurements(
-            plan, PulseEngine._operation_execution_facts
+            plan,
+            lambda step: PulseEngine._operation_execution_facts(
+                step, stochastic_reset=stochastic_reset
+            ),
         )
         return is_dynamic, measurements
 
     @staticmethod
-    def _operation_execution_facts(step: PulsePlanStep) -> _OperationExecutionFacts:
+    def _operation_execution_facts(
+        step: PulsePlanStep, *, stochastic_reset: bool = True
+    ) -> _OperationExecutionFacts:
         """Describe one pulse operation for shared dynamic-plan analysis."""
         if isinstance(step, PulseBlock):
             return _OperationExecutionFacts(
@@ -390,6 +405,7 @@ class PulseEngine:
             return _OperationExecutionFacts(
                 target_indices=step.reset_indices,
                 is_conditioned=step.condition is not None,
+                forces_per_shot=stochastic_reset,
             )
         raise BackendValidationError("pulse plan contains an unknown execution step")
 

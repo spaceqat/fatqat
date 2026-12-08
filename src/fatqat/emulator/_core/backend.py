@@ -536,7 +536,11 @@ class _PulseBackend(ABC):
             execution_mode=execution_mode,
             retain_final_state=retain_final_state,
         )
-        engine = PulseEngine(runner, schedule_mode=simulation.schedule_mode)
+        engine = PulseEngine(
+            runner,
+            schedule_mode=simulation.schedule_mode,
+            stochastic_reset=execution_mode != "density_matrix",
+        )
         engine_method = (
             engine.run_trajectories if execution_mode == "trajectory" else engine.run
         )
