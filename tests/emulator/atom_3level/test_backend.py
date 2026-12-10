@@ -559,6 +559,48 @@ def test_atom_3level_superposition_and_final_frame_unitary(
     assert not np.allclose(final, np.eye(9))
 
 
+@pytest.mark.parametrize("case", ("rz", "cz"))
+def test_atom_3level_state_methods_match_unitary_terminal_frame(
+    atom_3level_model, atom_3level_calibration, case
+):
+    program = fq.Program(2)
+    program.add(ops.RX(np.pi / 2), 0)
+    if case == "rz":
+        program.add(ops.RZ(0.37), 0)
+    else:
+        program.add(ops.RX(np.pi / 2), 1)
+        program.add(ops.CZ, (0, 1))
+
+    unitary = (
+        _backend(atom_3level_model, atom_3level_calibration, method="unitary")
+        .run(program)
+        .result()
+        .get_unitary()
+        .full()
+    )
+    expected_ket = unitary[:, 0]
+    expected_density = np.outer(expected_ket, expected_ket.conj())
+
+    statevector = (
+        _backend(atom_3level_model, atom_3level_calibration, method="statevector")
+        .run(program, result_config={"counts": False, "final_state": True})
+        .result()
+        .get_statevector()
+        .full()
+        .ravel()
+    )
+    density = (
+        _backend(atom_3level_model, atom_3level_calibration, method="density_matrix")
+        .run(program, result_config={"counts": False, "final_state": True})
+        .result()
+        .get_density_matrix()
+        .full()
+    )
+
+    assert np.allclose(statevector, expected_ket, atol=1e-4)
+    assert np.allclose(density, expected_density, atol=1e-4)
+
+
 @pytest.mark.parametrize("count", (1, 2, 3, 4))
 def test_atom_3level_sequential_rotations_compose_by_pulse_area(
     atom_3level_model, atom_3level_calibration, count
