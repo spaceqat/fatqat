@@ -19,6 +19,8 @@ Adding a new gate's rule (registered in `implementation.registry`):
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import numpy as np
 import scipy.linalg
 
@@ -44,6 +46,21 @@ def clock_matrix(dim: int, power: int) -> np.ndarray:
     power %= dim
     omega = np.exp(2j * np.pi / dim)
     return np.diag([omega ** ((k * power) % dim) for k in range(dim)]).astype(complex)
+
+
+def _scaled_nonidentity_weyls(dim: int, scale: float) -> Iterator[np.ndarray]:
+    """Yield scaled Shift^a Clock^b matrices in shift-major order, skipping I."""
+    # Clock^b sets the phase for each input column. Shift^a selects its row.
+    columns = np.arange(dim)
+    omega = np.exp(2j * np.pi / dim)
+    roots = scale * np.array([omega**k for k in range(dim)])
+    phases = roots[np.multiply.outer(columns, columns) % dim]
+    for shift in range(dim):
+        rows = (columns + shift) % dim
+        for phase in range(int(shift == 0), dim):
+            op = np.zeros((dim, dim), dtype=complex)
+            op[rows, columns] = phases[phase]
+            yield op
 
 
 def sum_matrix(dims: tuple[int, ...]) -> np.ndarray:
