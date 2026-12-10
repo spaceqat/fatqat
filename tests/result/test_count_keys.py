@@ -51,10 +51,11 @@ def test_decode_engine_indices_to_clbit_rows_binary_tuple_keys():
     assert np.array_equal(rows, np.array([[0, 1], [0, 1]], dtype=int))
 
 
-def test_decode_engine_indices_to_clbit_rows_qutrit_digit_decode():
+@pytest.mark.parametrize("as_input", [iter, np.asarray], ids=["iterator", "array"])
+def test_decode_engine_indices_to_clbit_rows_qutrit_digit_decode(as_input):
     # One qutrit at engine subsystem 0; flat index 2 decodes to digit 2.
     rows = _decode_engine_indices_to_clbit_rows(
-        [2, 1, 0], measurements=[(0, 0)], system_dims=(3,), n_clbits=1
+        as_input([2, 1, 0]), measurements=[(0, 0)], system_dims=(3,), n_clbits=1
     )
     assert np.array_equal(rows, np.array([[2], [1], [0]], dtype=int))
 

@@ -61,7 +61,9 @@ def _decode_engine_indices_to_clbit_rows(
     Returns:
         One row per shot, with clbit 0 in column 0.
     """
-    index_array = np.asarray(list(indices), dtype=int)
+    index_array = np.asarray(
+        indices if isinstance(indices, np.ndarray) else list(indices), dtype=int
+    )
     rows = np.zeros((len(index_array), n_clbits), dtype=int)
     if len(index_array) == 0:
         return rows
