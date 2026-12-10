@@ -461,7 +461,7 @@ class _PulseBackend(ABC):
             return None
         if self._method == "density_matrix":
             return "density_matrix"
-        if facts.has_potentially_active_lindblad:
+        if facts.has_potentially_active_lindblad or facts.has_reset:
             return "trajectory"
         return "statevector"
 
@@ -536,11 +536,7 @@ class _PulseBackend(ABC):
             execution_mode=execution_mode,
             retain_final_state=retain_final_state,
         )
-        engine = PulseEngine(
-            runner,
-            schedule_mode=simulation.schedule_mode,
-            stochastic_reset=execution_mode != "density_matrix",
-        )
+        engine = PulseEngine(runner, schedule_mode=simulation.schedule_mode)
         engine_method = (
             engine.run_trajectories if execution_mode == "trajectory" else engine.run
         )
