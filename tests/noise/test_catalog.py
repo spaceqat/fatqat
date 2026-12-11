@@ -5,7 +5,7 @@ import pytest
 
 import fatqat as fq
 from fatqat.errors import BackendValidationError
-from fatqat.implementation.matrices import _X
+from fatqat.implementation.matrices import _X, clock_matrix, shift_matrix
 from fatqat.noise.catalog import (
     AmplitudeDamping,
     Depolarizing,
@@ -121,6 +121,18 @@ def test_depolarizing_lindblad_rule_matches_dimension_generic_generator(dim):
     assert all(operator.shape == (dim, dim) for operator in operators)
     expected = rate * (np.trace(rho) * np.eye(dim) / dim - rho)
     assert np.allclose(generated, expected)
+
+
+def test_depolarizing_rules_preserve_weyl_order_and_phases():
+    dim = 3
+    probability, rate = 0.2, 0.7
+    kraus = depolarizing_rule(Depolarizing(p=probability), targets=_refs(dim))
+    jumps = depolarizing_lindblad_rule(Depolarizing(rate=rate), physical_dimension=dim)
+    for index, (operator, jump) in enumerate(zip(kraus[1:], jumps, strict=True), 1):
+        shift, phase = divmod(index, dim)
+        weyl = shift_matrix(dim, shift) @ clock_matrix(dim, phase)
+        np.testing.assert_allclose(operator, np.sqrt(probability) / dim * weyl)
+        np.testing.assert_allclose(jump, np.sqrt(rate) / dim * weyl)
 
 
 def test_amplitude_damping_qubit_decay():
