@@ -10,9 +10,9 @@ Two distinct passes are enabled by ``fusion=True``:
   and width limits then decide which neighbors to merge. CSR payloads are
   barriers. This pass preserves order and does not commute operations.
 
-State evolution (SV and DM) uses neither pass. Its gates are merged by the
-step-level pass in ``optimization.fusion``, which does not import Numba and
-serves both runtimes.
+Numba DM can fuse fixed gate/channel pairs before binding a parameter batch.
+Both runtimes merge adjacent gates with the step-level pass in
+``optimization.fusion``.
 
 Usage by execution route (when fusion is enabled):
 
@@ -22,7 +22,7 @@ Usage by execution route (when fusion is enabled):
     NumPy / unitary, superop     Python                None; fusion is rejected
     Numba / statevector          Python                Step-level gates
     Numba / statevector          Compiled SV           None
-    Numba / density matrix       Python                Step-level gates
+    Numba / density matrix       Python                Gate/channel, then step-level gates
     Numba / unitary              Compiled operator     Operator payloads only
     Numba / superoperator        Compiled operator     Both, in that order
 
@@ -52,7 +52,7 @@ from ._apply import _DENSE, _DIAGONAL, _PERMUTATION
 # --- gate/channel fusion ---
 
 
-def _fuse_gate_channels(plan: list) -> list:
+def _fuse_gate_channels(plan: Sequence, *, max_dim: int | None = None) -> list:
     """Merge each unconditional gate directly followed by an unconditional
     channel on the same targets into the one channel it equals.
 
@@ -60,11 +60,11 @@ def _fuse_gate_channels(plan: list) -> list:
     sum_i (K_i M) rho (K_i M)^dagger`` is itself a Kraus channel, so the pair
     collapses to a single `ApplyChannelStep` with operators ``{K_i M}`` - one
     super-operator pass over ``vec(rho)`` instead of two. Only exact-adjacent,
-    identically-targeted, unconditional pairs merge; every other case is left
-    untouched. The composition is exact, so results match the two-pass form to
-    floating-point round-off (density-matrix reproducibility is allclose, not
-    bit-identical). Density-matrix only - a gate is deterministic there, so
-    folding it into the following channel never perturbs the RNG stream.
+    identically-targeted, unconditional pairs merge. When set, `max_dim`
+    bounds the gate dimension to limit the cost of composing Kraus operators.
+    Composition agrees with the two-pass form to floating-point round-off.
+    A gate is deterministic in density-matrix evolution, so folding it into
+    the following channel preserves the RNG stream.
     """
     fused: list = []
     i = 0
@@ -77,6 +77,7 @@ def _fuse_gate_channels(plan: list) -> list:
             and isinstance(nxt, ApplyChannelStep)
             and nxt.condition is None
             and nxt.target_indices == step.target_indices
+            and (max_dim is None or step.matrix.shape[0] <= max_dim)
         ):
             merged = tuple(kraus @ step.matrix for kraus in nxt.kraus_ops)
             fused.append(

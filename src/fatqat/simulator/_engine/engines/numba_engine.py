@@ -583,7 +583,8 @@ class NumbaDMEngine(_NdarrayEngine):
     """Density-matrix engine with Numba-jitted, key-driven numeric kernels.
 
     Binds Numba numerical functions to the shared Python workflow. Execution
-    runs within the selected thread scope; density-matrix fusion is unsupported.
+    runs within the selected thread scope. With fusion enabled, small fixed
+    gate/channel pairs can share one pass over the density matrix.
 
     Both a gate and a channel apply as one super-operator pass over
     ``vec(rho)`` (module docstring). The superoperator cache is the density-matrix
@@ -625,6 +626,30 @@ class NumbaDMEngine(_NdarrayEngine):
             simulation_config=simulation_config,
             initial_state=initial_state,
             capabilities=self.capabilities,
+        )
+
+    def execute(
+        self,
+        plan: tuple[ResolvedStep, ...],
+        *,
+        context: _RunContext,
+        simulation_config: SimulationConfig,
+        initial_state: EvolutionState[np.ndarray],
+    ) -> Iterator[RawResult[np.ndarray]]:
+        # Fuse fixed pairs before binding so every sweep row shares the same
+        # channel step and its cached superoperator. Superop has its own pass.
+        limits = self.capabilities.kernels.gate_fusion
+        if (
+            simulation_config.fusion
+            and limits is not None
+            and any(isinstance(step, ApplyChannelStep) for step in plan)
+        ):
+            plan = tuple(_fuse_gate_channels(plan, max_dim=limits.max_dim))
+        return super().execute(
+            plan,
+            context=context,
+            simulation_config=simulation_config,
+            initial_state=initial_state,
         )
 
     def __init__(self, name: str = "numba-dm"):
