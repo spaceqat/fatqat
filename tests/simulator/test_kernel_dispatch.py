@@ -307,6 +307,16 @@ def test_superop_csr_skips_dense_and_round_trips_a_sparse_channel():
     assert np.array_equal(_reconstruct(csr, superop.shape[0]), superop)
 
 
+@pytest.mark.parametrize("dim", [4, 16])
+def test_superop_csr_keeps_half_full_with_empty_rows(dim):
+    matrix = np.zeros((dim, dim), dtype=complex)
+    matrix[::2] = np.arange(1, dim + 1) * 1j
+    view = matrix[::-1, ::-1]
+    assert np.array_equal(_reconstruct(_superop_csr(view), dim), view)
+    view[0, 0] = 1
+    assert _superop_csr(view) is None
+
+
 def test_fuse_gate_channels_merges_an_adjacent_same_target_pair():
     # gate M then channel {K_i} on the same targets is the channel {K_i M}:
     # one super-operator pass instead of two, kraus_ops multiplied through.

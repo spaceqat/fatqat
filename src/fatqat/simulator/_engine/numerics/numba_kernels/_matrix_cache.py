@@ -230,22 +230,18 @@ def _superop_csr(matrix: np.ndarray) -> tuple | None:
     # CSR stores only the local gate/channel super-operator. The evolving
     # density matrix or accumulated full-system super-operator stays dense;
     # these arrays let application kernels skip zeros in the local operation.
-    d = matrix.shape[0]
-    indptr = np.empty(d + 1, dtype=np.int64)
-    indices: list[int] = []
-    data: list[complex] = []
-    indptr[0] = 0
-    for r in range(d):
-        row = matrix[r]
-        for c in range(d):
-            if row[c] != 0.0:
-                indices.append(c)
-                data.append(complex(row[c]))
-        indptr[r + 1] = len(indices)
-    if len(indices) > _SPARSE_SUPEROP_FRACTION * d * d:
+    limit = _SPARSE_SUPEROP_FRACTION * matrix.size
+    # For a single qubit (4x4), finding the nonzeros costs less than a
+    # separate count. Avoid allocating dense coordinates for larger targets.
+    if matrix.size > 16 and np.count_nonzero(matrix) > limit:
         return None
+    rows, columns = matrix.nonzero()
+    if columns.size > limit:
+        return None
+    # nonzero() emits row-major coordinates, including for strided views.
+    indptr = rows.searchsorted(np.arange(matrix.shape[0] + 1))
     return (
-        indptr,
-        np.asarray(indices, dtype=np.int64),
-        np.asarray(data, dtype=np.complex128),
+        indptr.astype(np.int64, copy=False),
+        columns.astype(np.int64, copy=False),
+        matrix[rows, columns].astype(np.complex128, copy=False),
     )
