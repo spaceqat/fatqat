@@ -145,9 +145,11 @@ class PulseEngine:
         """Execute a lowered plan and return one runner payload per shot.
 
         Static plans evolve once and replay only terminal measurement. Dynamic
-        plans (conditions, resets, or subsystem reuse after measurement) replay
-        the complete trajectory for each shot. The supplied generator is
-        shared in deterministic shot order.
+        plans (conditions or subsystem reuse after measurement) replay the
+        complete trajectory for each shot. Call :meth:`run_trajectories` when
+        non-unitary operations (such as Lindblad jumps or ket resets) are
+        stochastic. The supplied generator is shared in deterministic shot
+        order.
         """
         self._validate_run_request(shots, n_clbits)
         frozen_plan = tuple(plan)

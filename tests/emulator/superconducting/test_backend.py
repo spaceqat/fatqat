@@ -440,3 +440,24 @@ def test_custom_cz_rule_executes_end_to_end_and_yields_a_valid_physical_state(
     density = result.get_density_matrix().full()
     assert np.isclose(np.trace(density).real, 1.0, atol=1e-6)
     assert np.allclose(density, density.conj().T, atol=1e-9)
+
+
+def test_statevector_entangled_reset_replays_per_shot(model):
+    backend = TransmonEmulator(model, method="statevector")
+    program = fq.Program(2, 1)
+    program.add(ops.RY(pi / 2), 0)
+    program.add(ops.RY(pi / 2), 1)
+    program.add(ops.CZ, (0, 1))
+    program.add(ops.Reset, 0)
+    program.add(ops.RY(-pi / 2), 1)
+    program.measure(1, 0)
+
+    counts = (
+        backend.run(program, shots=16, execution_config={"seed": 7})
+        .result()
+        .get_counts()
+    )
+
+    assert sum(counts.values()) == 16
+    assert counts.get("0", 0) > 0
+    assert counts.get("1", 0) > 0
