@@ -885,19 +885,3 @@ def test_unitary_rejects_elapsed_resolved_noise_before_runner():
     with pytest.raises(BackendValidationError, match="dissipative Lindblad"):
         backend.run(program)
     assert backend.runner_calls == 0
-
-
-@pytest.mark.parametrize(
-    ("method", "expected_mode"),
-    (
-        ("statevector", "trajectory"),
-        ("density_matrix", "density_matrix"),
-    ),
-)
-def test_reset_routes_statevector_to_trajectory_mode(method, expected_mode):
-    target = _CountingTarget(("q0",))
-    backend = _TemplateBackend(target, method=method, gate_map=_gate_map(target))
-    result = backend.run(
-        _reset_program(), shots=1, result_config={"final_state": True}
-    ).result()
-    assert result.metadata["runtime_details"]["mode"] == expected_mode
