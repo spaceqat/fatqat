@@ -288,6 +288,16 @@ def test_fixed_photon_rows_list_occupations_lexicographically(num_modes, num_pho
     np.testing.assert_array_equal(fixed_photon_index(np.array(occupations)), rows[:, 0])
 
 
+def test_large_fixed_photon_rows_round_trip_without_index_overflow():
+    # The sector fits in int64, but its size times the photon count does not.
+    size = math.comb(63, 32)
+    rows = np.array([0, size // 2, size - 1])
+    occupations = fixed_photon_occupation(rows, num_modes=32, num_photons=32)
+    np.testing.assert_array_equal(occupations[0], [0] * 31 + [32])
+    np.testing.assert_array_equal(occupations[-1], [32] + [0] * 31)
+    np.testing.assert_array_equal(fixed_photon_index(occupations), rows)
+
+
 def test_fixed_photon_index_functions_reject_bad_input():
     with pytest.raises(ValueError, match="non-negative integers"):
         fixed_photon_index((1, -1))
