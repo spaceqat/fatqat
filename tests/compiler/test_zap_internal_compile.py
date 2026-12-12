@@ -1,4 +1,7 @@
 import json
+import math
+import random
+from itertools import combinations
 from pathlib import Path
 
 import pytest
@@ -11,6 +14,7 @@ from fatqat.compiler.algorithms.zap import (
     compile_interactions,
     load_architecture,
 )
+from fatqat.compiler.algorithms.zap.router import Router, _choose_parking_columns
 
 GOLDEN_PATH = Path(__file__).with_name("fixtures") / "zap_golden_trace.json"
 INTERACTIONS = (
@@ -218,3 +222,173 @@ def test_internal_compile_handles_large_disjoint_cz_layers(atom_count):
     ]
     assert trace.atom_count == atom_count
     assert operation_ids == [interaction.operation_id for interaction in interactions]
+
+
+@pytest.mark.parametrize(
+    "parking_dist",
+    (0, -1, False, float("nan"), float("inf"), 0.5, 1e-30),
+    ids=("zero", "negative", "bool", "nan", "infinity", "fractional", "tiny"),
+)
+def test_internal_compile_rejects_invalid_parking_dist(parking_dist):
+    architecture = _small_architecture()
+    architecture["routing"] = {"parking_dist": parking_dist}
+
+    with pytest.raises(ValueError, match="parking_dist"):
+        compile_interactions(
+            (ZapInteraction("na.0", (0, 1)),),
+            architecture,
+            atom_count=2,
+        )
+
+
+def test_choose_parking_columns_expands_tight_columns_without_collisions():
+    for xs, blocked in (
+        ([0, 1, 2], {1}),
+        ([0, 1, 2], {0, 1, 2}),
+        ([0, 2, 3, 5], {2, 3}),
+    ):
+        for dist in (1, 2):
+            mapping = _choose_parking_columns(xs, blocked, dist)
+            assert mapping is not None
+            shifted = [mapping.get(x, x) for x in xs]
+            assert shifted == sorted(set(shifted))
+            assert all(x not in blocked for x in shifted)
+            assert all(shifted_x != x for x, shifted_x in mapping.items())
+            assert all(type(x) is int for x in shifted)
+
+
+def _assert_aod_compatible(inst):
+    vectors = [
+        (loc["x_begin"], loc["x_end"], loc["y_begin"], loc["y_end"])
+        for loc in inst["locs"]
+    ]
+    for vec_a, vec_b in combinations(vectors, 2):
+        assert Router.compatible_2D(None, vec_a, vec_b)
+
+
+def _assert_clean_parking_trace(trace):
+    positions = {}
+    active = set()
+    for inst in trace.instructions:
+        kind = inst["type"]
+        if kind == "Init":
+            positions = {loc["id"]: (loc["x"], loc["y"]) for loc in inst["locs"]}
+            assert len(set(positions.values())) == len(positions)
+            continue
+        if kind == "Activate":
+            for atom in inst["qs"]:
+                assert atom not in active
+                active.add(atom)
+            continue
+        if kind == "Deactivate":
+            for atom in inst["qs"]:
+                active.discard(atom)
+            continue
+        if kind not in ("Park", "BigMove"):
+            continue
+        _assert_aod_compatible(inst)
+        stationary = [
+            point for atom, point in positions.items() if atom not in inst["qs"]
+        ]
+        if kind == "Park":
+            assert all(loc["movement"] > 0 for loc in inst["locs"])
+        for loc in inst["locs"]:
+            assert loc["id"] in active
+            start = (loc["x_begin"], loc["y_begin"])
+            end = (loc["x_end"], loc["y_end"])
+            assert positions[loc["id"]] == start
+            distance = math.dist(start, end)
+            assert not any(
+                math.isclose(
+                    math.dist(start, point) + math.dist(point, end),
+                    distance,
+                    abs_tol=1e-9,
+                    rel_tol=0,
+                )
+                for point in stationary
+            )
+            positions[loc["id"]] = end
+        assert len(set(positions.values())) == len(positions)
+    assert not active
+
+
+def _compile_single_cz(initial_mapping, gate_sites, *, parking_dist=1):
+    def single_site(site):
+        return {"location": list(site), "site_seperation": [1, 1], "r": 1, "c": 1}
+
+    architecture = {
+        "routing": {"parking_dist": parking_dist},
+        "storage_zones": [{"slms": [single_site(site) for site in initial_mapping]}],
+        "entanglement_zones": [{"slms": [single_site(site) for site in gate_sites]}],
+    }
+    return compile_interactions(
+        (ZapInteraction("cz", (0, 1)),),
+        architecture,
+        atom_count=len(initial_mapping),
+        initial_mapping=initial_mapping,
+    )
+
+
+@pytest.mark.parametrize(
+    ("initial_mapping", "gate_sites"),
+    (
+        (((0, 0), (4, 1), (0, 1), (1, 2), (2, 0)), ((1, 8), (4, 9))),
+        (((0, 0), (4, 1), (0, 1), (1, 0), (-1, 1)), ((3, 30), (6, 33))),
+        (((0, 0), (3, 7), (0, 3), (-1, 0), (1, 0)), ((0, 6), (3, 7))),
+    ),
+    ids=(
+        "occupied-detour-end",
+        "occupied-horizontal-segment",
+        "blocked-nearby-detours",
+    ),
+)
+def test_internal_compile_routes_around_stationary_atoms(initial_mapping, gate_sites):
+    trace = _compile_single_cz(initial_mapping, gate_sites)
+
+    _assert_clean_parking_trace(trace)
+    (gate,) = (inst for inst in trace.instructions if inst["type"] == "2qGate")
+    assert [(loc["x"], loc["y"]) for loc in gate["locs"]] == list(gate_sites)
+
+
+def test_internal_compile_normalizes_integral_float_parking_dist():
+    initial_mapping = ((6, 0), (10, 1), (6, 1))
+    gate_sites = ((5, 30), (8, 33))
+
+    trace = _compile_single_cz(initial_mapping, gate_sites, parking_dist=1.0)
+
+    assert trace == _compile_single_cz(initial_mapping, gate_sites, parking_dist=1)
+    parked_columns = [
+        loc["x_end"]
+        for inst in trace.instructions
+        if inst["type"] == "Park"
+        for loc in inst["locs"]
+    ]
+    assert parked_columns and all(type(x) is int for x in parked_columns)
+
+
+@pytest.mark.parametrize(
+    ("arch_name", "atom_count", "seed"),
+    (
+        ("default", 20, None),
+        ("default", 40, 0),
+        ("scale_to_100", 80, 4),
+    ),
+)
+def test_internal_compile_avoids_parking_collisions_and_aod_column_splits(
+    arch_name, atom_count, seed
+):
+    architecture = load_architecture(arch_name)
+    if seed is None:
+        interactions = tuple(
+            ZapInteraction(f"cz.{first // 2}", (first, first + 1))
+            for first in range(0, atom_count, 2)
+        )
+    else:
+        rng = random.Random(seed)
+        interactions = tuple(
+            ZapInteraction(f"g{idx}", tuple(rng.sample(range(atom_count), 2)))
+            for idx in range(atom_count * 2)
+        )
+
+    trace = compile_interactions(interactions, architecture, atom_count=atom_count)
+    _assert_clean_parking_trace(trace)
