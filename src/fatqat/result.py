@@ -39,7 +39,7 @@ class _ResultConfig:
 
 
 def _decode_engine_indices_to_clbit_rows(
-    indices: Iterable[int],
+    indices: np.ndarray,
     measurements: Sequence[tuple[int, int]],
     system_dims: Sequence[int],
     n_clbits: int,
@@ -53,7 +53,7 @@ def _decode_engine_indices_to_clbit_rows(
     replace earlier ones; unwritten clbits stay 0.
 
     Args:
-        indices: Sampled flat basis-state indices.
+        indices: One-dimensional array of sampled flat basis-state indices.
         measurements: ``(engine_index, clbit_index)`` pairs in program order.
         system_dims: Dimensions in private engine subsystem-index order.
         n_clbits: Number of classical bits in the result key.
@@ -61,9 +61,7 @@ def _decode_engine_indices_to_clbit_rows(
     Returns:
         One row per shot, with clbit 0 in column 0.
     """
-    index_array = np.asarray(
-        indices if isinstance(indices, np.ndarray) else list(indices), dtype=int
-    )
+    index_array = np.asarray(indices, dtype=int)
     rows = np.zeros((len(index_array), n_clbits), dtype=int)
     if len(index_array) == 0:
         return rows
