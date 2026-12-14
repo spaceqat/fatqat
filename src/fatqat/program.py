@@ -14,7 +14,7 @@ from ._parameter_binding import (
     _replace_parameterized_instructions,
 )
 from ._serialization import _add_program_type, _from_json, _to_json
-from .operations import Measurement, Operation
+from .operations import Barrier, Measurement, Operation
 from .parameters import Parameter, ParameterVector
 from .registers import (
     QuantumRegister,
@@ -36,9 +36,9 @@ ConditionInput = (
 )
 RegisterT = TypeVar("RegisterT", QuantumRegister, ClassicalRegister)
 
-# A frontend target expression: either a resolved scalar reference, or (for
-# operations that opt into `Operation._accepts_views`) a structured
-# `RegisterView` selecting multiple members of one `QuantumRegister`.
+# A frontend target expression: either a resolved scalar reference, or a
+# structured `RegisterView` selecting multiple members of one
+# `QuantumRegister`.
 # See `_AppliedOperationArray.targets` and `Program.add`.
 QuantumTarget = RegisterRef | RegisterView
 
@@ -135,11 +135,6 @@ class _AppliedOperationArray:
     def __post_init__(self) -> None:
         first = _element_operation(self.operation, 0)
         name = first.name
-        if not first.accepts_views:
-            raise ValueError(
-                f"{name} does not accept a RegisterView target; "
-                "only view-capable operations may be applied to a view"
-            )
         if not all(isinstance(target, RegisterView) for target in self.targets):
             raise ValueError(
                 f"{name} mixes a scalar target with a view target; a grouped "
@@ -537,15 +532,17 @@ class Program:
                   register. Use a built-in integer.
                 - `RegisterRef`: A slot from one of the program's quantum
                   registers. Use this form when there are multiple registers.
-                - `RegisterView`: Every built-in unitary gate, ``Pair``, and
-                  ``Unpair`` accept one view per operand. A single-target
+                - `RegisterView`: One view per operand. A single-target
                   operation acts on each selected slot. A multi-target
                   operation acts on the slots at each position of its views
                   together. Its views must have the same length, no slot may
                   appear more than once across them, and views cannot be
                   mixed with scalar operands in one operation. A
-                  variable-arity operation that supports views, such as
-                  ``Put``, takes one view as its complete target collection.
+                  variable-arity operation, such as ``Reset``, takes one
+                  view as its complete target collection.
+
+                ``Barrier`` without targets covers every slot of every
+                quantum register.
 
                 For a `fatqat.operations.PulseOperation`, omit ``targets``.
                 Each `fatqat.emulator.PulseControl` channel specifies the
@@ -622,6 +619,12 @@ class Program:
         else:
             operands = (targets,)
         target_refs = tuple(self._resolve_quantum_target(o) for o in operands)
+        if op is Barrier and not operands:
+            target_refs = tuple(
+                ref
+                for register in self.quantum_registers
+                for ref in _view_members(register.all())
+            )
         views = tuple(t for t in target_refs if isinstance(t, RegisterView))
         if isinstance(op, Broadcast):
             if not views:
@@ -629,7 +632,7 @@ class Program:
                     f"broadcast of {op.operation_type.name} gives values per "
                     "element of register views; give single targets one value"
                 )
-        elif op.num_subsystems is None and op.accepts_views and views:
+        elif op.num_subsystems is None and views:
             if len(target_refs) != 1:
                 raise ValueError(
                     f"{op.name} accepts a RegisterView only as its sole target "

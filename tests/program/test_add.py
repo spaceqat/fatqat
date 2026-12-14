@@ -193,12 +193,19 @@ def test_add_accepts_views_for_ternary_gates(op):
     assert p._instructions[0].targets == views
 
 
-@pytest.mark.parametrize("op", [ops.Reset, ops.Barrier])
-def test_add_rejects_view_for_structural_operations(op):
+def test_accepts_views_is_deprecated_and_has_no_effect():
+    with pytest.warns(DeprecationWarning, match="accepts_views is deprecated"):
+        assert ops.X.accepts_views
+    with pytest.warns(DeprecationWarning, match="accepts_views is deprecated"):
+
+        class Refusing(ops.CustomOperation):
+            name = "Refusing"
+            accepts_views = False
+
     qubits = GridRegister(2, 2, name="qubits")
     p = Program([qubits])
-    with pytest.raises(ValueError, match="does not accept a RegisterView"):
-        p.add(op, qubits.row(0))
+    p.add(Refusing(), qubits.row(0))
+    assert len(p._instructions[0]) == 2
 
 
 @pytest.mark.parametrize("op", [ops.Pair, ops.Unpair])
@@ -251,12 +258,25 @@ def test_add_rejects_incompatible_views(views, match):
     ("select", "expected"),
     [(lambda q: q.all(), (0, 1, 2)), (lambda q: q[[2, 0]], (2, 0))],
 )
-def test_add_expands_sole_view_for_variable_arity_operation(select, expected):
+@pytest.mark.parametrize("op", [ops.Put, ops.Reset, ops.Barrier])
+def test_add_expands_sole_view_for_variable_arity_operation(op, select, expected):
     qubits = QuantumRegister(3)
     p = Program([qubits])
-    p.add(ops.Put, select(qubits))
+    p.add(op, select(qubits))
     (step,) = p._instructions
     assert step.targets == tuple(qubits[i] for i in expected)
+
+
+def test_add_barrier_without_targets_covers_every_quantum_slot():
+    first = QuantumRegister(2, name="a")
+    second = GridRegister(1, 2, name="b")
+    p = Program([first, second])
+    p.add(ops.Barrier)
+    assert p._instructions[0].targets == (first[0], first[1], second[0], second[1])
+    with pytest.raises(ValueError, match="at least one target"):
+        p.add(ops.Reset)
+    with pytest.raises(ValueError, match="at least one target"):
+        Program(0).add(ops.Barrier)
 
 
 def test_add_rejects_multiple_views_for_variable_arity_operation():
@@ -340,7 +360,6 @@ def test_broadcast_rejects_what_does_not_fit_a_constructor(
 class _Label(ops.CustomOperation):
     name = "Label"
     num_subsystems = 1
-    _accepts_views: ClassVar[bool] = True
     value: object
 
 
@@ -348,14 +367,12 @@ class _Label(ops.CustomOperation):
 class _Move(ops.CustomOperation):
     name = "Move"
     num_subsystems = None
-    _accepts_views: ClassVar[bool] = True
     positions: object
 
 
 @dataclass(frozen=True)
 class _Place(ops.CustomOperation):
     name = "Place"
-    _accepts_views: ClassVar[bool] = True
     position: tuple[float, float]
     zone: str
 
@@ -367,7 +384,6 @@ class _Place(ops.CustomOperation):
 @dataclass(frozen=True, init=False)
 class _Scaled(ops.CustomOperation):
     name = "Scaled"
-    _accepts_views: ClassVar[bool] = True
     value: float
 
     def __init__(self, value, scale):

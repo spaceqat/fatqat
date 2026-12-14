@@ -41,8 +41,8 @@ run the requested operations.
 
 
 When defining a custom [`Operation`][fatqat.operations.Operation], use
-`accepts_views` to opt into grouped targets and `validate_targets()` to
-check parameters against the target registers. To make the operation runnable,
+`validate_targets()` to check parameters against the target registers. A
+custom operation accepts register views like a built-in one. To make the operation runnable,
 see [Matrix implementation maps](implementation.md) or
 [Custom gate pulses](pulse-control/gate-realization.md).
 

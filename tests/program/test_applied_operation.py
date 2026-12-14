@@ -88,7 +88,7 @@ def test_applied_operation_array_elements_take_entry_i_on_member_i():
     )
 
 
-def test_applied_operation_array_rejects_view_for_structural_operation():
+def test_applied_operation_array_rejects_variable_arity_operation():
     qubits = GridRegister(2, 2, name="qubits")
     with pytest.raises(ValueError):
         _AppliedOperationArray(operation=ops.Reset, targets=(qubits.row(0),))
@@ -110,7 +110,6 @@ def test_applied_operation_array_validates_targets_once_on_first_element():
     class _Probe(ops.Operation):
         name: ClassVar[str] = "ProbeCX"
         num_subsystems: ClassVar[int] = 2
-        _accepts_views: ClassVar[bool] = True
 
         def validate_targets(self, targets):
             calls.append(targets)

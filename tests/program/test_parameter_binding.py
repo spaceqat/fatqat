@@ -93,7 +93,6 @@ def _elements(program):
 @dataclass(frozen=True)
 class _Label(ops.CustomOperation):
     name = "Label"
-    _accepts_views: ClassVar[bool] = True
     value: object
 
 

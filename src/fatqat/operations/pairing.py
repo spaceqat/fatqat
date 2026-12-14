@@ -37,7 +37,6 @@ class PairGate(Operation):
 
     name: ClassVar[str] = "Pair"
     num_subsystems: ClassVar[int] = 2
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -67,7 +66,6 @@ class UnpairGate(Operation):
 
     name: ClassVar[str] = "Unpair"
     num_subsystems: ClassVar[int] = 2
-    _accepts_views: ClassVar[bool] = True
 
 
 Pair = PairGate()

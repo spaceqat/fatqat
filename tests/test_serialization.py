@@ -8,7 +8,6 @@ import math
 import sys
 import textwrap
 from dataclasses import dataclass
-from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -158,7 +157,6 @@ def test_supplied_parameters_bind_the_loaded_program():
 @dataclass(frozen=True)
 class _ValueOperation(ops.CustomOperation):
     name = "TestValue"
-    _accepts_views: ClassVar[bool] = True
     value: object
     label: str
 
