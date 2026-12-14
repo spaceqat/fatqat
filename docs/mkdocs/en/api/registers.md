@@ -26,14 +26,28 @@ quantum or classical register to `Program`.
 ## Register selections
 
 Index a register, for example `q[0]`, to get a
-[`RegisterRef`][fatqat.RegisterRef] for one slot. Use
-[`all()`][fatqat.QuantumRegister.all] or a grid selection helper to get a
-[`RegisterView`](#fatqat.RegisterView) for a group of quantum slots. See
-[`Program.add()`][fatqat.Program.add] for which operations accept views.
+[`RegisterRef`][fatqat.RegisterRef] for one slot. Index a quantum register
+with several indices, or use [`all()`][fatqat.QuantumRegister.all] or a grid
+selection helper, to get a [`RegisterView`](#fatqat.RegisterView) for a group
+of quantum slots. See [`Program.add()`][fatqat.Program.add] for which
+operations accept views and how views combine.
+
+For a `QuantumRegister(6)` named `q`:
+
+| Expression | Selected indices, in order |
+| --- | --- |
+| `q[2:6:2]` | `(2, 4)` |
+| `q[[4, 0, 2]]` | `(4, 0, 2)` |
+| `q[[True, False, True, False, False, False]]` | `(0, 2)` |
+
+A view keeps the order of its indices, so `q[[0, 2]]` and `q[[2, 0]]` are
+different views.
+[`QuantumRegister`][fatqat.QuantumRegister] lists every accepted form.
 
 A grid organizes logical slots. It does not place qubits on a device. Flat
-indices run across each row, then continue on the next. For a
-`GridRegister(2, 3)`, the helpers select these slots:
+indices run across each row, then continue on the next, and indexing a grid
+with several indices uses these flat indices. For a `GridRegister(2, 3)`, the
+helpers select these slots:
 
 | Expression | Selected indices, in order |
 | --- | --- |
@@ -54,6 +68,7 @@ indices run across each row, then continue on the next. For a
       merge_init_into_class: true
       filters:
         - "!^_"
+        - "^(?:__getitem__)$"
 
 ::: fatqat.ClassicalRegister
     options:
@@ -115,9 +130,12 @@ indices run across each row, then continue on the next. For a
 <a id="fatqat.registers.RegisterView"></a>
 #### class `fatqat.RegisterView` { #fatqat.RegisterView }
 
-Immutable, hashable target returned by quantum-register selection helpers. Its
+Immutable, hashable target returned by indexing a quantum register with
+several indices and by the quantum-register selection helpers. Its
 [`register`](#fatqat.RegisterView.register) attribute identifies the selected
-quantum register. Obtain views from register helpers; direct construction is
+quantum register. `len(view)` is the number of selected slots, and iterating
+over a view gives their [`RegisterRef`][fatqat.RegisterRef] values in order.
+Obtain views by indexing or from register helpers; direct construction is
 unsupported.
 
 <a id="fatqat.registers.RegisterView.register"></a>

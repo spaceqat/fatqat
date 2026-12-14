@@ -227,6 +227,60 @@ def test_conditional_unpair_rejected():
         )
 
 
+def _pair_cz_unpair_program(grouped):
+    atoms = QuantumRegister(4, name="atoms")
+    program = Program([atoms], 4)
+    program.add(ops.Put, atoms.all())
+    program.add(ops.RY(np.pi / 2), atoms.all())
+    movers, partners = atoms[[0, 2]], atoms[[3, 1]]
+    for operation in (ops.Pair, ops.CZ, ops.Unpair):
+        if grouped:
+            program.add(operation, (movers, partners))
+        else:
+            for pair in zip(movers, partners):
+                program.add(operation, pair)
+    program.add(ops.RY(np.pi / 2), atoms.all())
+    program.measure_all()
+    return program
+
+
+def test_pairing_views_matches_the_loop_over_single_pairs():
+    noise = NoiseModel()
+    noise.add(Loss(p=0.3), operation=ops.Pair)
+
+    def counts(grouped):
+        return (
+            AtomArraySimulator(noise=noise)
+            .run(
+                _pair_cz_unpair_program(grouped),
+                shots=200,
+                execution_config={"seed": 5},
+            )
+            .result()
+            .get_counts()
+        )
+
+    assert counts(grouped=True) == counts(grouped=False)
+
+
+@pytest.mark.parametrize("unpair_first", [False, True])
+def test_cz_on_views_that_are_not_paired_raises(unpair_first):
+    atoms = QuantumRegister(4, name="atoms")
+    program = Program([atoms])
+    program.add(ops.Put, atoms.all())
+    program.add(ops.Pair, (atoms[[0, 2]], atoms[[1, 3]]))
+    if unpair_first:
+        program.add(ops.Unpair, (atoms[[0, 2]], atoms[[1, 3]]))
+        partners = atoms[[1, 3]]
+    else:
+        partners = atoms[[3, 1]]  # never paired with these movers
+    program.add(ops.CZ, (atoms[[0, 2]], partners))
+    with pytest.raises(BackendValidationError, match="paired"):
+        AtomArraySimulator().run(
+            program, result_config={"counts": False, "final_state": True}
+        )
+
+
 # --- Put atom lifecycle -------------------------------------------------------
 
 

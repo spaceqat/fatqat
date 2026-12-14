@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from itertools import combinations
 from collections.abc import Iterable
 from typing import Any, Mapping, TypeVar
 
@@ -19,7 +18,6 @@ from .registers import (
     RegisterRef,
     RegisterView,
     ClassicalRegister,
-    _validate_view_pair,
     _view_members,
 )
 
@@ -113,24 +111,32 @@ class _AppliedOperation:
                     "target; a grouped gate needs every operand scalar or "
                     "every operand a view"
                 )
-            # View compatibility is independent of lowering, so validate every
-            # operand pair here for gates of any arity.
-            for first, second in combinations(views, 2):
-                _validate_view_pair(first, second, op_name=self.operation.name)
             member_groups = tuple(_view_members(view) for view in views)
-            for targets in zip(*member_groups, strict=True):
-                _validate_targets(self.operation, targets)
-            return
+            lengths = [len(members) for members in member_groups]
+            if len(set(lengths)) != 1:
+                raise ValueError(
+                    f"{self.operation.name} uses views of unequal length "
+                    f"{tuple(lengths)}; views used together must have the "
+                    "same length"
+                )
+            # Each position of the views is one scalar application.
+            applications = tuple(zip(*member_groups))
+            members = tuple(ref for group in member_groups for ref in group)
+        else:
+            applications = (self.targets,)
+            members = self.targets
 
+        # No element may appear twice, directly or across the views.
         seen: set[tuple[int, int]] = set()
-        for t in self.targets:
+        for t in members:
             key = (id(t.register), t.index)
             if key in seen:
                 raise ValueError(
                     f"{self.operation.name}: target qubit {t!r} appears more than once"
                 )
             seen.add(key)
-        _validate_targets(self.operation, self.targets)
+        for targets in applications:
+            _validate_targets(self.operation, targets)
 
 
 def _validate_targets(operation: Operation, targets: tuple[RegisterRef, ...]) -> None:
@@ -444,14 +450,15 @@ class Program:
                   register. Use a built-in integer.
                 - `RegisterRef`: A slot from one of the program's quantum
                   registers. Use this form when there are multiple registers.
-                - `RegisterView`: Every built-in unitary gate accepts one view
-                  per operand. A single-target gate acts on each selected
-                  slot. A multi-target gate pairs slots by position across
-                  views of the same selection kind and length. Views over the
-                  same register must not overlap, and views cannot be mixed
-                  with scalar operands in one operation. A variable-arity
-                  operation that supports views, such as ``Put``, takes one
-                  view as its complete target collection.
+                - `RegisterView`: Every built-in unitary gate, ``Pair``, and
+                  ``Unpair`` accept one view per operand. A single-target
+                  operation acts on each selected slot. A multi-target
+                  operation acts on the slots at each position of its views
+                  together. Its views must have the same length, no slot may
+                  appear more than once across them, and views cannot be
+                  mixed with scalar operands in one operation. A
+                  variable-arity operation that supports views, such as
+                  ``Put``, takes one view as its complete target collection.
 
                 For a `fatqat.operations.PulseOperation`, omit ``targets``.
                 Each `fatqat.emulator.PulseControl` channel specifies the

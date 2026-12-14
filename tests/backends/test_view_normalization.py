@@ -5,8 +5,8 @@ stage: it must run before scalar lowering and must not carry any resource-
 mapping policy of its own (that lives in `ResourceLayout`/`_EngineAllocation`
 and the private `_LoweringContext` that pairs them for one run's lowering).
 
-Pairing legality (matching selector kind, equal cardinality, no same-register
-overlap) is validated at `Program.add()`/`_AppliedOperation` construction time
+View legality (equal length, no element repeated across the views) is
+validated at `Program.add()`/`_AppliedOperation` construction time
 (see tests/program/test_add.py and tests/program/test_applied_operation.py),
 not here - by the time a step reaches expansion, its targets are already
 guaranteed legal.
@@ -78,6 +78,17 @@ def test_grouped_two_target_operation_zips_views_in_order():
     assert [step.targets for step in broken] == [
         (qubits[0], qubits[2]),
         (qubits[1], qubits[3]),
+    ]
+
+
+def test_grouped_operation_zips_index_views_in_their_given_order():
+    qubits = GridRegister(2, 3, name="qubits")
+    program = Program([qubits])
+    program.add(ops.CZ, (qubits[[5, 0]], qubits.column(1)))
+    broken = _break_grouped_operations(program._instructions)
+    assert [step.targets for step in broken] == [
+        (qubits[5], qubits[1]),
+        (qubits[0], qubits[4]),
     ]
 
 

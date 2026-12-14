@@ -65,6 +65,7 @@ def test_round_trip_preserves_registers_operations_and_metadata():
     program.add(ops.H, grid.all())
     program.add(ops.CX, (grid.row(0), grid.row(1)))
     program.add(ops.X, (grid.block((0, 1), (1, 3)),))
+    program.add(ops.CZ, (grid[[5, 3, 4]], grid.row(0)))
     program.add(ops.Barrier, (grid[0], grid[1]))
     program.add(ops.SubspaceRX(0.3, (0, 2)), qutrit[0])
     program.add(ops.BeamSplitter(0.4, 0.1), (modes[0], modes[1]))

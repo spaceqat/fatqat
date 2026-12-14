@@ -108,30 +108,36 @@ def test_applied_operation_view_bearing_validates_each_emission():
 
 
 # ---------------------------------------------------------------------------
-# View compatibility (matching selector kind, equal cardinality, no
-# same-register overlap) is checked once at construction for every operand
-# pair, not deferred to backend expansion.
+# View compatibility (equal length, no element repeated across the views) is
+# checked once at construction, not deferred to backend expansion.
 # ---------------------------------------------------------------------------
 
 
 def test_applied_operation_rejects_same_view_repeated():
     qubits = GridRegister(2, 2, name="qubits")
-    with pytest.raises(ValueError, match="overlapping"):
+    with pytest.raises(ValueError, match="appears more than once"):
         _AppliedOperation(operation=ops.CX, targets=(qubits.row(0), qubits.row(0)))
 
 
-def test_applied_operation_rejects_cross_selector_type_pairing():
+def test_applied_operation_rejects_overlapping_views_of_different_kinds():
     qubits = GridRegister(3, 3, name="qubits")
-    # Equal cardinality (3 vs 3), but a row and a column are different
-    # selector kinds - forbidden regardless of size match.
-    with pytest.raises(ValueError, match="selector kind"):
+    # A row and a column always share one element.
+    with pytest.raises(ValueError, match="appears more than once"):
         _AppliedOperation(operation=ops.CX, targets=(qubits.row(0), qubits.column(0)))
+
+
+def test_applied_operation_accepts_disjoint_views_of_different_kinds():
+    qubits = GridRegister(3, 3, name="qubits")
+    other = QuantumRegister(3, name="other")
+    targets = (qubits.row(0), qubits.block((1, 2), (0, 3)), other.all())
+    ao = _AppliedOperation(operation=ops.CCX, targets=targets)
+    assert ao.targets == targets
 
 
 def test_applied_operation_rejects_unequal_cardinality_across_registers():
     small = GridRegister(2, 3, name="small")
     large = GridRegister(2, 5, name="large")
-    with pytest.raises(ValueError, match="cardinality"):
+    with pytest.raises(ValueError, match="unequal length"):
         _AppliedOperation(operation=ops.CX, targets=(small.row(0), large.row(0)))
 
 
@@ -144,7 +150,7 @@ def test_applied_operation_accepts_disjoint_rows_same_register():
 def test_applied_operation_validates_nonfirst_ternary_view_pair():
     first = GridRegister(1, 2, name="first")
     other = GridRegister(2, 2, name="other")
-    with pytest.raises(ValueError, match="overlapping"):
+    with pytest.raises(ValueError, match="appears more than once"):
         _AppliedOperation(
             operation=ops.CCX,
             targets=(first.row(0), other.row(0), other.row(0)),
@@ -164,7 +170,7 @@ def test_applied_operation_rejects_overlapping_blocks():
     qubits = GridRegister(2, 3, name="qubits")
     first = qubits.block(rows=(0, 2), cols=(0, 2))
     second = qubits.block(rows=(0, 2), cols=(1, 3))  # shares column 1
-    with pytest.raises(ValueError, match="overlapping"):
+    with pytest.raises(ValueError, match="appears more than once"):
         _AppliedOperation(operation=ops.CX, targets=(first, second))
 
 
@@ -178,7 +184,7 @@ def test_applied_operation_accepts_non_overlapping_equal_size_blocks():
 
 def test_applied_operation_rejects_all_paired_with_all():
     qubits = GridRegister(2, 2, name="qubits")
-    with pytest.raises(ValueError, match="overlapping"):
+    with pytest.raises(ValueError, match="appears more than once"):
         _AppliedOperation(operation=ops.CX, targets=(qubits.all(), qubits.all()))
 
 

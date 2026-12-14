@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Mapping
+from typing import Any, ClassVar, Iterator, Mapping
+
+import numpy as np
 
 
 @dataclass(frozen=True, eq=False)
@@ -107,6 +109,10 @@ class QuantumRegister(Register):
     Individual operations and backends may support only a subset of valid
     register dimensions.
 
+    Index the register with one integer to get a `RegisterRef` for one slot,
+    or with a slice, a list, or a mask to get a `RegisterView` of several
+    slots.
+
     Args:
         size: Positive number of quantum slots. Must be an integer, not
             ``bool``.
@@ -120,7 +126,59 @@ class QuantumRegister(Register):
         TypeError: If ``size`` or ``dim`` is not an integer, or ``metadata``
             cannot be copied into a dictionary.
         ValueError: If ``size`` is not positive or ``dim`` is less than ``2``.
+
+    Examples:
+        >>> import fatqat as fq
+        >>> atoms = fq.QuantumRegister(6, name="atoms")
+        >>> [ref.index for ref in atoms[1::2]]
+        [1, 3, 5]
+        >>> [ref.index for ref in atoms[[4, 0, 2]]]
+        [4, 0, 2]
     """
+
+    def __getitem__(self, index: Any) -> "RegisterRef | RegisterView":
+        """Return a reference to one slot, or a view of several slots.
+
+        One integer returns a `RegisterRef`, exactly as for any register. A
+        selection of several indices returns a `RegisterView` whose members
+        are the selected slots in order. A view of one slot, such as
+        ``reg[[3]]``, is still a view. On a `GridRegister` the indices are
+        flat indices.
+
+        Args:
+            index: One of:
+
+                - ``int``: One zero-based slot index, not ``bool``. Negative
+                  indexing is not supported.
+                - ``slice``: Python slice rules apply, including open ends,
+                  negative bounds, and a step.
+                - ``range`` or ``list`` of ``int``: Slot indices in the order
+                  given.
+                - ``list`` of ``bool``: A mask with one entry per slot; the
+                  selected slots are in increasing order.
+                - One-dimensional NumPy array of integers or booleans: As the
+                  corresponding list.
+
+        Returns:
+            A `RegisterRef` for an integer, otherwise a `RegisterView`.
+
+        Raises:
+            TypeError: If ``index`` is a tuple or another unsupported type,
+                a selected index is not an integer, a list mixes booleans and
+                integers, or an array has another data type.
+            IndexError: If an integer index is outside ``0 <= index < size``.
+            ValueError: If a selection is empty, repeats an index, or is a
+                mask of the wrong length, or an array is not one-dimensional.
+        """
+        if isinstance(index, (slice, range, list, np.ndarray)):
+            indices = _selected_indices(index, self.size)
+            return RegisterView(register=self, selector=IndexSelector(indices))
+        if isinstance(index, tuple):
+            # Reserved for one index per axis on a register of higher rank.
+            raise TypeError(
+                "a tuple is not a register index; use a list to select several slots"
+            )
+        return super().__getitem__(index)
 
     def all(self) -> "RegisterView":
         """Return a view selecting every member in increasing index order."""
@@ -318,7 +376,63 @@ class BlockSelector:
     cols: tuple[int, int]
 
 
-Selector = AllSelector | RowSelector | ColumnSelector | BlockSelector
+@dataclass(frozen=True)
+class IndexSelector:
+    """Immutable value selecting members by flat index, in the order given.
+
+    Normally created by indexing a quantum register with a slice, a list, a
+    ``range``, or an array rather than directly.
+
+    Args:
+        indices: Distinct zero-based flat indices in member order.
+    """
+
+    indices: tuple[int, ...]
+
+
+Selector = AllSelector | RowSelector | ColumnSelector | BlockSelector | IndexSelector
+
+
+def _selected_indices(index: Any, size: int) -> tuple[int, ...]:
+    """Return the flat indices chosen by a slice, range, list, or array."""
+    if isinstance(index, slice):
+        items = list(range(size)[index])
+    elif isinstance(index, np.ndarray):
+        if index.ndim != 1:
+            raise ValueError(
+                f"an index array must be one-dimensional, got shape {index.shape}"
+            )
+        if index.dtype.kind not in "biu":
+            raise TypeError(
+                f"an index array must hold integers or booleans, got {index.dtype}"
+            )
+        items = index.tolist()
+    else:
+        items = list(index)
+    if items and all(isinstance(item, bool) for item in items):
+        if len(items) != size:
+            raise ValueError(
+                f"a boolean mask must have one entry per slot ({size}), "
+                f"got {len(items)}"
+            )
+        items = [position for position, keep in enumerate(items) if keep]
+    if not items:
+        raise ValueError("a register selection must select at least one slot")
+    seen: set[int] = set()
+    for item in items:
+        if isinstance(item, bool):
+            raise TypeError("a register selection cannot mix booleans and integers")
+        if not isinstance(item, int):
+            raise TypeError(f"register index must be int, got {type(item)!r}")
+        if not 0 <= item < size:
+            raise IndexError(
+                f"register index {item} out of range for size {size} "
+                "(negative indexing is not supported)"
+            )
+        if item in seen:
+            raise ValueError(f"register index {item} is selected more than once")
+        seen.add(item)
+    return tuple(items)
 
 
 @dataclass(frozen=True, eq=False, init=False)
@@ -457,29 +571,44 @@ class GridRegister(QuantumRegister):
 class RegisterView:
     """Immutable, hashable target selecting members of one quantum register.
 
-    Obtain a full-register view from `QuantumRegister.all`; grid registers also
-    provide `GridRegister.row`, `GridRegister.column`, and `GridRegister.block`.
-    Direct construction is unsupported. Views compare and hash by their
-    register and selection.
+    Obtain a view by indexing a quantum register with several indices, such
+    as ``reg[0:4]`` or ``reg[[3, 1]]``, or from `QuantumRegister.all`; grid
+    registers also provide `GridRegister.row`, `GridRegister.column`, and
+    `GridRegister.block`. Direct construction is unsupported. Views compare
+    and hash by their register and selection.
 
-    Every built-in unitary gate accepts views. A unary gate acts once on each
-    selected member. A multi-target gate zips corresponding members from one
-    compatible view per operand. `fatqat.operations.Put` accepts one view as
-    its complete target collection.
+    ``len(view)`` is the number of members, and iterating over a view gives
+    its members as `RegisterRef` values in order.
+
+    Every built-in unitary gate accepts views, and so do
+    `fatqat.operations.Pair` and `fatqat.operations.Unpair`. A unary
+    operation acts once on each member. A multi-target operation takes one
+    view per operand and acts on the members at each position together.
+    `fatqat.operations.Put` accepts one view as its complete target
+    collection.
 
     `Program.add` requires the view's register to be one of the program's
-    quantum registers. Paired views must have the same kind of selection and
-    cardinality; selections on the same register must not overlap. Invalid
+    quantum registers. Views used together in one operation must have the
+    same length, and no member may appear more than once across them. Invalid
     combinations raise `ValueError` when the operation is added.
 
-    Member order is deterministic: ``all()`` uses increasing flat-index order,
-    ``block()`` uses row-major order, ``row()`` uses increasing column order,
-    and ``column()`` uses increasing row order.
+    Member order is deterministic: a list, ``range``, or slice keeps its own
+    order, a mask selects in increasing order, ``all()`` uses increasing
+    flat-index order, ``block()`` uses row-major order, ``row()`` uses
+    increasing column order, and ``column()`` uses increasing row order.
 
     """
 
     register: QuantumRegister
     selector: Selector
+
+    def __len__(self) -> int:
+        """Return the number of selected members."""
+        return len(_view_members(self))
+
+    def __iter__(self) -> Iterator[RegisterRef]:
+        """Iterate over the selected members in order."""
+        return iter(_view_members(self))
 
 
 def _view_members(view: RegisterView) -> tuple[RegisterRef, ...]:
@@ -488,6 +617,8 @@ def _view_members(view: RegisterView) -> tuple[RegisterRef, ...]:
     selector = view.selector
     if isinstance(selector, AllSelector):
         return tuple(register[index] for index in range(register.size))
+    if isinstance(selector, IndexSelector):
+        return tuple(register[index] for index in selector.indices)
 
     # The remaining selectors can only be produced by GridRegister helpers.
     if not isinstance(register, GridRegister):  # pragma: no cover - unsupported
@@ -508,64 +639,3 @@ def _view_members(view: RegisterView) -> tuple[RegisterRef, ...]:
     else:  # pragma: no cover - exhaustive over the Selector union
         raise AssertionError(f"unhandled selector {selector!r}")
     return tuple(register[row * register.cols + col] for row, col in coordinates)
-
-
-def _views_overlap(first: RegisterView, second: RegisterView) -> bool:
-    """Whether two same-register, same-selector-type views can share a member.
-
-    Callers must have already established both preconditions; this only
-    decides the overlap question. Rows and columns each partition the grid,
-    so two unequal row selectors (or column selectors) are always fully
-    disjoint - no partial-overlap case exists for them. Blocks have no such
-    guarantee: two distinct, unequal blocks can still share cells, so they
-    are checked by row/col range intersection instead of equality.
-    """
-    selector, other = first.selector, second.selector
-    if isinstance(selector, AllSelector):
-        return True  # only one possible AllSelector value: always identical
-    if isinstance(selector, RowSelector):
-        return selector.row == other.row
-    if isinstance(selector, ColumnSelector):
-        return selector.col == other.col
-    if isinstance(selector, BlockSelector):
-        row_overlap = (
-            selector.rows[0] < other.rows[1] and other.rows[0] < selector.rows[1]
-        )
-        col_overlap = (
-            selector.cols[0] < other.cols[1] and other.cols[0] < selector.cols[1]
-        )
-        return row_overlap and col_overlap
-    raise AssertionError(f"unhandled selector {selector!r}")  # pragma: no cover
-
-
-def _validate_view_pair(
-    first: RegisterView, second: RegisterView, *, op_name: str
-) -> None:
-    """Validate two views used by one grouped operation.
-
-    Cross-selector-type pairing is disallowed outright - only row/row,
-    column/column, block/block, and all/all pairs are legal - since a mixed
-    pair (e.g. a row and a column) can partially overlap in ways neither
-    selector alone expresses. Same-register pairs must additionally not
-    overlap (see `_views_overlap`); views on different registers can never
-    overlap (a `RegisterRef`'s identity includes its register) but must
-    still match cardinality, since pairwise application zips them together.
-    """
-    if type(first.selector) is not type(second.selector):
-        raise ValueError(
-            f"{op_name} pairs a {type(first.selector).__name__} view with a "
-            f"{type(second.selector).__name__} view; grouped application "
-            "requires every view to use the same selector kind"
-        )
-    first_size, second_size = len(_view_members(first)), len(_view_members(second))
-    if first_size != second_size:
-        raise ValueError(
-            f"{op_name} pairs views of unequal size "
-            f"({first_size} vs {second_size}); zipped view application "
-            "requires equal cardinality"
-        )
-    if first.register is second.register and _views_overlap(first, second):
-        raise ValueError(
-            f"{op_name} pairs overlapping views on the same register; a "
-            "member cannot fill two operands of one grouped application"
-        )

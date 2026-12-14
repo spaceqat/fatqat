@@ -41,6 +41,23 @@ Use unconditional [`Pair`][fatqat.operations.Pair] and
 as the program executes. Pairing changes the connection between sites,
 independently of whether they currently contain atoms.
 
+To pair several atoms at once, pass two
+[`RegisterView`](../registers.md#fatqat.RegisterView) targets of equal length.
+`Pair`, `CZ`, and `Unpair` then act on the atoms at each position, with the
+same result and the same per-pair noise as a loop over single pairs.
+
+```pycon
+>>> import fatqat as fq
+>>> import fatqat.operations as ops
+>>> atoms = fq.QuantumRegister(4, name="atoms")
+>>> program = fq.Program([atoms])
+>>> program.add(ops.Put, atoms.all())
+>>> movers, partners = atoms[[0, 2]], atoms[[1, 3]]
+>>> program.add(ops.Pair, (movers, partners))
+>>> program.add(ops.CZ, (movers, partners))
+>>> program.add(ops.Unpair, (movers, partners))
+```
+
 A valid gate or reset leaves the state unchanged if a required site is empty. Gate
 support and pairing still apply. To model failed loading or subsequent loss,
 attach [`Loss`][fatqat.noise.Loss] to the operation where it can occur. For the

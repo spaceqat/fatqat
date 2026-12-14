@@ -186,23 +186,70 @@ def test_add_accepts_views_for_ternary_gates(op):
     assert p._instructions[0].targets == views
 
 
-@pytest.mark.parametrize("op", [ops.Reset, ops.Barrier, ops.Pair, ops.Unpair])
+@pytest.mark.parametrize("op", [ops.Reset, ops.Barrier])
 def test_add_rejects_view_for_structural_operations(op):
     qubits = GridRegister(2, 2, name="qubits")
     p = Program([qubits])
-    targets = (
-        (qubits.row(0), qubits.row(1)) if op.num_subsystems == 2 else qubits.row(0)
-    )
-    with pytest.raises(ValueError):
-        p.add(op, targets)
+    with pytest.raises(ValueError, match="does not accept a RegisterView"):
+        p.add(op, qubits.row(0))
 
 
-def test_add_expands_sole_view_for_variable_arity_operation():
+@pytest.mark.parametrize("op", [ops.Pair, ops.Unpair])
+def test_add_accepts_view_pair_for_pairing_operations(op):
+    atoms = QuantumRegister(4, name="atoms")
+    p = Program([atoms])
+    p.add(op, (atoms[[0, 2]], atoms[[1, 3]]))
+    (step,) = p._instructions
+    assert step.targets == (atoms[[0, 2]], atoms[[1, 3]])
+
+
+@pytest.mark.parametrize(
+    "views",
+    [
+        lambda q, g: (q[[0, 2]], q[[1, 3]]),
+        lambda q, g: (q[[3, 1]], q[0:4:2]),
+        lambda q, g: (g.row(0), q[[0, 1, 2]]),
+        lambda q, g: (g.row(1), g[[2, 1, 0]]),
+        lambda q, g: (g.column(0), g[[1, 4]]),
+    ],
+)
+def test_add_accepts_disjoint_equal_length_views_of_any_kind(views):
+    qubits = QuantumRegister(4, name="q")
+    grid = GridRegister(2, 3, name="g")
+    p = Program([qubits, grid])
+    targets = views(qubits, grid)
+    p.add(ops.CZ, targets)
+    assert p._instructions[0].targets == targets
+
+
+@pytest.mark.parametrize(
+    ("views", "match"),
+    [
+        (lambda q, g: (q[[0, 1]], q[[1, 2]]), "appears more than once"),
+        (lambda q, g: (g.row(0), g[[3, 4, 0]]), "appears more than once"),
+        (lambda q, g: (q[[0, 2]], q[[1]]), "unequal length"),
+        (lambda q, g: (g.row(0), q.all()), "unequal length"),
+        (lambda q, g: (q[0], q[[1, 3]]), "mixes a scalar target with a view"),
+    ],
+)
+def test_add_rejects_incompatible_views(views, match):
+    qubits = QuantumRegister(4, name="q")
+    grid = GridRegister(2, 3, name="g")
+    p = Program([qubits, grid])
+    with pytest.raises(ValueError, match=match):
+        p.add(ops.CZ, views(qubits, grid))
+
+
+@pytest.mark.parametrize(
+    ("select", "expected"),
+    [(lambda q: q.all(), (0, 1, 2)), (lambda q: q[[2, 0]], (2, 0))],
+)
+def test_add_expands_sole_view_for_variable_arity_operation(select, expected):
     qubits = QuantumRegister(3)
     p = Program([qubits])
-    p.add(ops.Put, qubits.all())
+    p.add(ops.Put, select(qubits))
     (step,) = p._instructions
-    assert step.targets == tuple(qubits[i] for i in range(3))
+    assert step.targets == tuple(qubits[i] for i in expected)
 
 
 def test_add_rejects_multiple_views_for_variable_arity_operation():

@@ -86,10 +86,11 @@ class Operation:
     def accepts_views(self) -> bool:
         """Return whether `fatqat.Program.add` accepts `fatqat.RegisterView` targets.
 
-        Every built-in unitary gate is view-capable. Unary gates act on every
-        selected member; multi-target gates zip one compatible view per
-        operand. A view-capable variable-arity operation accepts one view as
-        its complete target collection. A custom subclass may override this
+        Every built-in unitary gate is view-capable, and so are ``Pair`` and
+        ``Unpair``. Unary operations act on every selected member;
+        multi-target operations zip one compatible view per operand. A
+        view-capable variable-arity operation accepts one view as its complete
+        target collection. A custom subclass may override this
         property to opt into the corresponding behavior.
         """
         return type(self)._accepts_views

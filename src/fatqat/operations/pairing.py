@@ -21,10 +21,12 @@ class PairGate(Operation):
     quantum state or make an unsupported gate available; it only satisfies the
     connectivity requirement for a supported two-atom gate.
 
-    ``Pair`` takes exactly two distinct scalar targets and must be
-    unconditional. The atom-array simulator rejects a condition when the
-    program runs. Attached `fatqat.noise.Loss` or supported finite channel
-    noise still acts on the targets. `fatqat.RegisterView` targets are rejected.
+    ``Pair`` takes exactly two distinct targets and must be unconditional.
+    The atom-array simulator rejects a condition when the program runs.
+    Attached `fatqat.noise.Loss` or supported finite channel noise still acts
+    on the targets. Two `fatqat.RegisterView` targets of equal length pair
+    the atoms at each position, as a loop of single ``Pair`` operations
+    would.
 
     Examples:
         >>> import fatqat as fq
@@ -35,6 +37,7 @@ class PairGate(Operation):
 
     name: ClassVar[str] = "Pair"
     num_subsystems: ClassVar[int] = 2
+    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -49,11 +52,11 @@ class UnpairGate(Operation):
     quantum state, but attached `fatqat.noise.Loss` or supported finite channel
     noise still acts on its targets.
 
-    ``Unpair`` takes exactly two distinct scalar targets and must be
-    unconditional. The atom-array simulator rejects a condition when the
-    program runs. After unpairing, a supported two-atom gate on that pair fails
-    its connectivity check until another ``Pair``. `fatqat.RegisterView`
-    targets are rejected.
+    ``Unpair`` takes exactly two distinct targets and must be unconditional.
+    The atom-array simulator rejects a condition when the program runs. After
+    unpairing, a supported two-atom gate on that pair fails its connectivity
+    check until another ``Pair``. Two `fatqat.RegisterView` targets of equal
+    length unpair the atoms at each position.
 
     Examples:
         >>> import fatqat as fq
@@ -64,6 +67,7 @@ class UnpairGate(Operation):
 
     name: ClassVar[str] = "Unpair"
     num_subsystems: ClassVar[int] = 2
+    _accepts_views: ClassVar[bool] = True
 
 
 Pair = PairGate()

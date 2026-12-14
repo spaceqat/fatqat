@@ -159,9 +159,9 @@ class LogicalProgram(Program):
                   quantum register.
                 - `RegisterRef`: A slot from a quantum register in this program.
                 - `RegisterView`: A selection for a gate that supports views.
-                  Provide one compatible view per operand, all of the same
-                  selection kind and length. Do not mix views and scalar
-                  targets, or overlap views from the same register.
+                  Provide one view per operand, all of the same length. Do
+                  not mix views and scalar targets, or select a slot in more
+                  than one view.
 
             condition: ``None`` (default), one ``(classical_slot, value)`` pair,
                 or a non-empty tuple or list of pairs that must all match.

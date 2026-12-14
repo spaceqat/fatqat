@@ -35,6 +35,7 @@ from .registers import (
     ColumnSelector,
     CountRegister,
     GridRegister,
+    IndexSelector,
     ModeRegister,
     QuantumRegister,
     Register,
@@ -228,6 +229,8 @@ def _encode_selector(selector: Any) -> dict[str, Any]:
             "rows": list(selector.rows),
             "cols": list(selector.cols),
         }
+    if isinstance(selector, IndexSelector):
+        return {"kind": "indices", "indices": list(selector.indices)}
     raise TypeError(f"unknown register selector {selector!r}")  # pragma: no cover
 
 
@@ -372,6 +375,8 @@ class _Reader:
         kind = selector["kind"]
         if kind == "all":
             return owner.all()
+        if kind == "indices":
+            return owner[list(selector["indices"])]
         if not isinstance(owner, GridRegister):
             raise ValueError(f"{path}: a {kind!r} view needs a GridRegister")
         if kind == "row":
