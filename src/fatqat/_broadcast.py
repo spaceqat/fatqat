@@ -21,7 +21,8 @@ class Broadcast:
     """Give each element of register views its own operation.
 
     Create it with `fatqat.broadcast` and add it with `Program.add` to the
-    views. ``len()`` gives the number of elements.
+    views. Direct construction is unsupported. ``len()`` gives the number of
+    elements.
 
     Attributes:
         operation_type: The `fatqat.operations.Operation` subclass of every
@@ -48,8 +49,11 @@ class Broadcast:
     def element(self, index: int) -> Operation:
         """Return the operation of element ``index``.
 
-        It is ``operation_type`` called with the values common to every
-        element and with entry ``index`` of each value given per element.
+        Args:
+            index: Position of the element, from ``0`` to ``len() - 1``.
+
+        Returns:
+            The operation built from entry ``index`` of each per-element value.
         """
         values = {}
         for argument, entries in self._per_element.items():
@@ -86,10 +90,8 @@ def broadcast(
         TypeError: If ``operation_type`` is not an ``Operation`` subclass, or
             the arguments do not fit its constructor.
         ValueError: If no value is given per element, or the per-element
-            values differ in length.
-
-    The constructor of ``operation_type`` also raises its own errors for the
-    values of an element.
+            values differ in length. The constructor of ``operation_type``
+            also raises its own errors for the values of an element.
     """
     # Imported here: the operations package imports this module indirectly.
     from .operations import Operation  # pylint: disable=import-outside-toplevel

@@ -98,9 +98,6 @@ class Operation:
     def validate_targets(self, targets: tuple[RegisterRef, ...]) -> None:
         """Validate parameters against resolved scalar targets.
 
-        On register views this runs once, on the targets at the first
-        position; every position of a view is in the same register.
-
         The base implementation accepts every target tuple. Override this hook
         when an operation parameter depends on a target property such as local
         dimension. Scalar-target errors arise from `fatqat.Program.add`.
@@ -120,23 +117,27 @@ class Operation:
 
 
 class CustomOperation(Operation):
-    """Base description for user-defined circuit operations.
+    """Base description for user-defined steps that are not a matrix.
+
+    A custom operation can change the quantum state and the classical data of
+    a shot together. For a gate that is a matrix, inherit from `Operation`
+    and register a matrix rule instead.
 
     Define ``name``, any parameters, and ``num_subsystems``: a positive target
     count, ``0`` for classical-only operations, or ``None`` for one or more
     targets. If omitted, ``num_subsystems`` defaults to ``1``.
 
     Examples:
-        Describe a parameterized single-subsystem operation:
+        Describe a classical-only operation with a parameter:
 
         >>> from dataclasses import dataclass
         >>> import fatqat.operations as ops
         >>> @dataclass(frozen=True)
-        ... class CustomRX(ops.CustomOperation):
-        ...     name = "CustomRX"
-        ...     num_subsystems = 1
-        ...     theta: float
-        >>> rotation = CustomRX(theta=0.5)
+        ... class RecordValue(ops.CustomOperation):
+        ...     name = "RecordValue"
+        ...     num_subsystems = 0
+        ...     value: int
+        >>> record = RecordValue(value=3)
 
         Reuse one instance for a parameter-free operation, like ``ops.X``:
 

@@ -605,11 +605,10 @@ class RegisterView:
     ``len(view)`` is the number of members, and iterating over a view gives
     its members as `RegisterRef` values in order.
 
-    Every built-in unitary gate accepts views, and so do
-    `fatqat.operations.Pair` and `fatqat.operations.Unpair`. A unary
-    operation acts once on each member. A multi-target operation takes one
-    view per operand and acts on the members at each position together.
-    `fatqat.operations.Put` accepts one view as its complete target
+    A unary operation acts once on each member. A multi-target operation
+    takes one view per operand and acts on the members at each position
+    together. An operation with a variable number of targets, such as
+    `fatqat.operations.Put`, takes one view as its complete target
     collection.
 
     `Program.add` requires the view's register to be one of the program's

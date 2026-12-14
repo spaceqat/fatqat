@@ -5,6 +5,12 @@ shot. It can update the quantum state, write a classical result, or carry data
 from one step to the next. The `CustomOperation` describes the instruction, and a
 `CustomOperationImplementation` defines what it does when the simulator runs it.
 
+A gate that is a matrix does not need a custom operation. Inherit from
+[`Operation`][fatqat.operations.Operation] and
+[register a matrix rule](../implementation.md#define-your-own-gate). Such a
+gate also works in parameter sweeps, operator methods, and expectation
+calculations.
+
 ## Define and register an operation { #define-and-register-an-operation }
 
 Register the implementation in the simulator's
@@ -67,9 +73,8 @@ with either NumPy or Numba. On an atom array, start with the simulator's
 sites contain atoms and whether they are paired.
 
 Custom operations support direct `run()` calls, and `run_sweep()` when no
-custom operation holds a parameter. To sweep a parameter of your own gate,
-give the gate a [matrix rule](../implementation.md) instead. Operator methods
-and expectation calculations require other operation types.
+custom operation holds a parameter. Operator methods and expectation
+calculations require other operation types.
 
 To inspect a final state, use `shots=1` and `result_config={"final_state": True}`.
 To report counts from a program that has no measurement operations, request

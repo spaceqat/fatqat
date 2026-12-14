@@ -40,11 +40,14 @@ run the requested operations.
 ## Operation base
 
 
-When defining a custom [`Operation`][fatqat.operations.Operation], use
-`validate_targets()` to check parameters against the target registers. A
-custom operation accepts register views like a built-in one. To make the operation runnable,
-see [Matrix implementation maps](implementation.md) or
-[Custom gate pulses](pulse-control/gate-realization.md).
+To define your own gate, inherit from
+[`Operation`][fatqat.operations.Operation] and make it runnable with a
+[matrix rule](implementation.md#define-your-own-gate) or a
+[gate pulse](pulse-control/gate-realization.md). For a step that is not a
+matrix, such as one that also writes classical data, use a
+[custom operation](simulators/custom-operations.md). Either kind accepts
+register views like a built-in operation. Use `validate_targets()` to check
+parameters against the target registers.
 
 ::: fatqat.operations.Operation
     options:

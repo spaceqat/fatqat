@@ -29,8 +29,8 @@ Index a register, for example `q[0]`, to get a
 [`RegisterRef`][fatqat.RegisterRef] for one slot. Index a register with
 several indices, or use [`all()`][fatqat.QuantumRegister.all] or a grid
 selection helper, to get a [`RegisterView`](#fatqat.RegisterView) for a group
-of slots. See [`Program.add()`][fatqat.Program.add] for which operations
-accept views and how views combine. A view of a classical register is
+of slots. See [`Program.add()`][fatqat.Program.add] for how operations use
+views and how views combine. A view of a classical register is
 accepted only by [`Program.measure()`][fatqat.Program.measure].
 
 For a `QuantumRegister(6)` named `q`:
