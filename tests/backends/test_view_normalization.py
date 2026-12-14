@@ -1,23 +1,25 @@
 """Tests for grouped-view/operation expansion and the private lowering context.
 
-`_break_grouped_operations()` is the temporary scalar view-normalization
-stage: it must run before scalar lowering and must not carry any resource-
-mapping policy of its own (that lives in `ResourceLayout`/`_EngineAllocation`
+`_break_grouped_operations()` is the scalar view-normalization stage that
+the built-in lowering runs first. It must not carry any resource-mapping
+policy of its own (that lives in `ResourceLayout`/`_EngineAllocation`
 and the private `_LoweringContext` that pairs them for one run's lowering).
 
 View legality (equal length, no element repeated across the views) is
-validated at `Program.add()`/`_AppliedOperation` construction time
+validated at `Program.add()`/`_AppliedOperationArray` construction time
 (see tests/program/test_add.py and tests/program/test_applied_operation.py),
 not here - by the time a step reaches expansion, its targets are already
 guaranteed legal.
 """
 
+import numpy as np
 import pytest
 
 import fatqat.operations as ops
 from fatqat._backends.steps import ApplyMatrixStep
 from fatqat.simulator import Simulator
 from fatqat._backends.backend_utils import _LoweringContext
+from fatqat import broadcast
 from fatqat._index_allocation import _ClassicalAllocation
 from fatqat.simulator.simulator import _break_grouped_operations
 from fatqat.implementation import (
@@ -103,6 +105,28 @@ def test_grouped_three_target_operation_zips_views_in_order():
     ]
 
 
+def test_per_element_angles_match_the_loop_over_elements():
+    qubits = QuantumRegister(4, name="qubits")
+    grouped = Program([qubits])
+    grouped.add(broadcast(ops.RY, [0.1, 0.2, 0.3]), qubits[[0, 1, 3]])
+    grouped.add(ops.RX(0.4), qubits[[0, 1, 3]])
+    grouped.add(broadcast(ops.CPhase, [0.5, 0.6]), (qubits[[0, 2]], qubits[[1, 3]]))
+    loop = Program([qubits])
+    for index, theta in zip((0, 1, 3), (0.1, 0.2, 0.3)):
+        loop.add(ops.RY(theta), qubits[index])
+    for index in (0, 1, 3):
+        loop.add(ops.RX(0.4), qubits[index])
+    loop.add(ops.CPhase(0.5), (qubits[0], qubits[1]))
+    loop.add(ops.CPhase(0.6), (qubits[2], qubits[3]))
+
+    def state(program):
+        config = {"counts": False, "final_state": True}
+        result = Simulator().run(program, result_config=config).result()
+        return result.get_statevector()
+
+    np.testing.assert_allclose(state(grouped), state(loop), atol=1e-12)
+
+
 def test_grouped_operation_does_not_mutate_program():
     qubits = GridRegister(2, 2, name="qubits")
     program = Program([qubits])
@@ -111,6 +135,21 @@ def test_grouped_operation_does_not_mutate_program():
     broken = _break_grouped_operations(program._instructions)
     assert program._instructions is before
     assert list(program._instructions) != list(broken)
+
+
+def test_lowering_override_receives_grouped_operation_whole():
+    qubits = QuantumRegister(4, name="qubits")
+    program = Program([qubits])
+    program.add(ops.CZ, (qubits[[0, 1]], qubits[[3, 2]]))
+    received = []
+
+    class RecordingSimulator(Simulator):
+        def _lower(self, operations, context):
+            received.extend(operations)
+            return super()._lower(operations, context)
+
+    RecordingSimulator().run(program, shots=0, result_config={"counts": False})
+    assert received == list(program._instructions)
 
 
 def test_base_backend_executes_grouped_views_with_identity_mapping():

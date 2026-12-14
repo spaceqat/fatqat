@@ -427,13 +427,14 @@ def test_register_len_matches_size_and_iteration():
         (np.array([False, True, False, False, True, False]), [1, 4]),
     ],
 )
-def test_quantum_register_selection_returns_view_in_order(index, expected):
-    qubits = QuantumRegister(6, name="q")
-    view = qubits[index]
+@pytest.mark.parametrize("register_type", [QuantumRegister, ClassicalRegister])
+def test_register_selection_returns_view_in_order(register_type, index, expected):
+    register = register_type(6, name="r")
+    view = register[index]
     assert isinstance(view, RegisterView)
-    assert view.register is qubits
+    assert view.register is register
     assert len(view) == len(expected)
-    assert list(view) == [qubits[i] for i in expected]
+    assert list(view) == [register[i] for i in expected]
 
 
 def test_grid_register_selection_uses_flat_indices():
@@ -455,6 +456,18 @@ def test_selections_compare_by_register_and_ordered_indices():
     assert qubits[[0, 2]] != qubits[[2, 0]]
     assert qubits[[0, 2]] != QuantumRegister(4)[[0, 2]]
     assert qubits[[3]] != qubits[3]
+    mask = [True, False, True, False]
+    assert qubits[np.array([0, 2])] == qubits[mask] == qubits[range(0, 4, 2)]
+    assert hash(qubits[np.array([0, 2])]) == hash(qubits[mask])
+    assert {qubits[[0, 2]]: "even"}[qubits[0:4:2]] == "even"
+
+
+def test_selection_does_not_follow_later_changes_to_the_index_array():
+    qubits = QuantumRegister(4)
+    indices = np.array([0, 2])
+    view = qubits[indices]
+    indices[0] = 3
+    assert list(view) == [qubits[0], qubits[2]]
 
 
 @pytest.mark.parametrize(
@@ -479,13 +492,6 @@ def test_quantum_register_rejects_invalid_selection(index, error, match):
     qubits = QuantumRegister(4)
     with pytest.raises(error, match=match):
         qubits[index]
-
-
-@pytest.mark.parametrize("index", [[0, 1], slice(0, 2), np.array([0])])
-def test_classical_register_accepts_only_one_index(index):
-    bits = ClassicalRegister(2)
-    with pytest.raises(TypeError, match="must be int"):
-        bits[index]
 
 
 def test_register_out_of_range_message_names_size():

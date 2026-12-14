@@ -71,6 +71,19 @@ channels specify the physical resources directly.
       filters:
         - "!^_"
 
+### Values per element
+
+::: fatqat.broadcast
+    options:
+      heading_level: 4
+
+::: fatqat.Broadcast
+    options:
+      heading_level: 4
+      merge_init_into_class: false
+      filters:
+        - "!^_"
+
 ### Helpers
 
 ::: fatqat.program.OperationInstruction

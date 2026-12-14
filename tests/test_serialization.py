@@ -8,6 +8,7 @@ import math
 import sys
 import textwrap
 from dataclasses import dataclass
+from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -152,6 +153,38 @@ def test_supplied_parameters_bind_the_loaded_program():
         ops.RY(0.2),
         ops.RZ(0.3),
     ]
+
+
+@dataclass(frozen=True)
+class _ValueOperation(ops.CustomOperation):
+    name = "TestValue"
+    _accepts_views: ClassVar[bool] = True
+    value: object
+    label: str
+
+
+def test_broadcast_round_trips_with_values_per_element():
+    angles = fq.ParameterVector("angles", 2)
+    atoms = fq.QuantumRegister(4, name="atoms")
+    program = fq.Program([atoms])
+    program.add(fq.broadcast(ops.RY, [0.1, angles[0], 0.3]), atoms[0:3])
+    program.add(fq.broadcast(ops.CPhase, angles), (atoms[[0, 1]], atoms[[3, 2]]))
+    program.add(fq.broadcast(ops.U, np.array([0.1, 0.2]), angles[1], 0.0), atoms[1:3])
+    positions = [(0.0, 167.5), (14.0, 167.5)]
+    program.add(fq.broadcast(_ValueOperation, positions, label="E1"), atoms[[0, 2]])
+
+    loaded = _round_trip(program, parameters=[angles])
+
+    def elements(program):
+        return [
+            (element.operation, [target.index for target in element.targets])
+            for step in program._instructions
+            for element in step.elements()
+        ]
+
+    assert elements(loaded) == elements(program)
+    assert [len(item.operation) for item in loaded.instructions] == [3, 2, 2, 2]
+    assert loaded.instructions[2].operation.element(1) == ops.U(0.2, angles[1], 0.0)
 
 
 def test_supplied_parameter_must_match_one_stored_parameter():

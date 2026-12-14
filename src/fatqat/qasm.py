@@ -22,15 +22,15 @@ from pathlib import Path
 from typing import Any
 
 from . import operations as ops
+from ._broadcast import _element_operation
 from ._parameter_binding import _raise_for_unbound_parameters
 from .errors import FatqatError
-from .program import Program, _AppliedOperation
+from .program import Program, _AppliedOperationArray
 from .registers import (
     ClassicalRegister,
     QuantumRegister,
     Register,
     RegisterRef,
-    RegisterView,
 )
 
 
@@ -1195,13 +1195,12 @@ def to_qasm(program: Program, version: int = 3) -> str:
                     body.append(f"measure {layout.qref(qref)} -> {layout.cref(cref)};")
             continue
 
-        assert isinstance(step, _AppliedOperation)
-        op = step.operation
+        op = _element_operation(step.operation, 0)
 
         if isinstance(op, ops.PulseOperation):
             raise QasmExportError("PulseOperation is not supported by QASM export")
 
-        if any(isinstance(t, RegisterView) for t in step.targets):
+        if isinstance(step, _AppliedOperationArray):
             raise QasmExportError(
                 f"{op.name}: cannot export a RegisterView target to QASM; "
                 "view-bearing programs are not QASM-exportable"

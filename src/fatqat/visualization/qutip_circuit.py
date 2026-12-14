@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from .. import operations as ops
 from ..errors import UnsupportedOperationError
 from ..operations import Measurement, PulseOperation
-from ..registers import RegisterRef, RegisterView, _view_members
+from ..registers import RegisterRef
 from ._style import (
     _OUTLINE_LINEWIDTH,
     _STRUCTURE_LINEWIDTH,
@@ -570,24 +570,6 @@ def _wire(ref: RegisterRef, index_map: dict) -> int:
     return index_map[(id(ref.register), ref.index)]
 
 
-def _expand_targets(targets: tuple) -> tuple[tuple[RegisterRef, ...], ...]:
-    """Expand a possibly-grouped target tuple into scalar operand tuples.
-
-    A fatqat operation may target a whole ``RegisterView`` (a broadcast group); a circuit diagram needs one gate per scalar operand, so a view target is expanded the same way the backend expands it for execution - via the library's own ``_view_members``, which defines the deterministic member order. The common case (all targets are plain refs) returns unchanged.
-    """
-    if not any(isinstance(target, RegisterView) for target in targets):
-        return (targets,)
-    members = tuple(
-        _view_members(target) if isinstance(target, RegisterView) else (target,)
-        for target in targets
-    )
-    # Arity 1: one gate per member. Arity >= 2: zip members position-wise (the
-    # views are guaranteed equal-length by the frontend that built the group).
-    if len(members) == 1:
-        return tuple((member,) for member in members[0])
-    return tuple(zip(*members))
-
-
 def to_qutip_circuit(program: Program, *, _barrier_markers: bool = False):
     """Convert a program to a QuTiP-QIP circuit for drawing.
 
@@ -629,13 +611,12 @@ def to_qutip_circuit(program: Program, *, _barrier_markers: bool = False):
             raise UnsupportedOperationError(
                 "PulseOperation is not supported by circuit drawing"
             )
-        # Applied gate/reset/barrier - expand any grouped target first so each
-        # emitted element acts on scalar wires.
-        for operands in _expand_targets(step.targets):
+        # Applied gate/reset/barrier - split an operation on views into its
+        # elements so each acts on scalar wires with its own parameter values.
+        for element in step.elements():
             _add_operation(
                 circuit,
-                step,
-                operands,
+                element,
                 qubit_index,
                 clbit_index,
                 barrier_markers=_barrier_markers,
@@ -653,12 +634,10 @@ def to_qubit_circuit(program: Program, *, _barrier_markers: bool = False):
     return to_qutip_circuit(program, _barrier_markers=_barrier_markers)
 
 
-def _add_operation(
-    circuit, step, operands, qubit_index, clbit_index, *, barrier_markers=False
-):
+def _add_operation(circuit, step, qubit_index, clbit_index, *, barrier_markers=False):
     """Add one scalar operation occurrence to the QuTiP circuit."""
     operation = step.operation
-    wires = [_wire(ref, qubit_index) for ref in operands]
+    wires = [_wire(ref, qubit_index) for ref in step.targets]
 
     # Preserve both the controlled cbits and their exact predicate. Released
     # QuTiP stores these fields but needs the small renderer adapter above to

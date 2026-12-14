@@ -39,6 +39,7 @@ def test_parameter_vector_retains_elements_in_declaration_order():
     )
     assert angles[1] is angles[1]
     assert angles[-1] is angles[2]
+    assert angles[1:] == [angles[1], angles[2]]
     assert len(set(angles)) == 3
 
 
@@ -69,7 +70,7 @@ def test_parameter_vector_rejects_negative_length():
         fq.ParameterVector("angles", -1)
 
 
-@pytest.mark.parametrize("index", [True, 0.0, "0", slice(None)])
+@pytest.mark.parametrize("index", [True, 0.0, "0"])
 def test_parameter_vector_rejects_non_integer_indices(index):
     vector = fq.ParameterVector("angles", 2)
 

@@ -3,11 +3,18 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
+import numpy as np
 import pytest
 
-from fatqat.program import Program, _AppliedOperation
+import fatqat as fq
+from fatqat.program import Program, _AppliedOperation, _AppliedOperationArray
 import fatqat.operations as ops
-from fatqat.registers import GridRegister, QuantumRegister, RegisterView
+from fatqat.registers import (
+    ClassicalRegister,
+    GridRegister,
+    QuantumRegister,
+    RegisterView,
+)
 
 
 def test_add_single_operand_int():
@@ -259,6 +266,157 @@ def test_add_rejects_multiple_views_for_variable_arity_operation():
         p.add(ops.Put, (qubits.row(0), qubits.row(1)))
 
 
+def _broadcast_cases():
+    vector = fq.ParameterVector("a", 2)
+    return [
+        (fq.broadcast(ops.RY, [0.1, 0.2]), [ops.RY(0.1), ops.RY(0.2)]),
+        (fq.broadcast(ops.RY, theta=(0.1, 0.2)), [ops.RY(0.1), ops.RY(0.2)]),
+        (fq.broadcast(ops.RY, np.array([1, 2])), [ops.RY(1), ops.RY(2)]),
+        (fq.broadcast(ops.RY, vector), [ops.RY(vector[0]), ops.RY(vector[1])]),
+        (
+            fq.broadcast(ops.U, [0.1, 0.2], 0.3, lam=np.array([0.4, 0.5])),
+            [ops.U(0.1, 0.3, 0.4), ops.U(0.2, 0.3, 0.5)],
+        ),
+    ]
+
+
+@pytest.mark.parametrize(("broadcast", "expected"), _broadcast_cases())
+def test_add_broadcast_gives_element_i_entry_i_of_each_value(broadcast, expected):
+    qubits = QuantumRegister(3)
+    p = Program([qubits])
+    p.add(broadcast, qubits[[2, 0]])
+    (step,) = p._instructions
+    operations = [element.operation for element in step.elements()]
+    assert operations == expected
+    assert [type(operation.theta) for operation in operations] == [
+        type(operation.theta) for operation in expected
+    ]
+
+
+@pytest.mark.parametrize(
+    ("broadcast", "targets", "match"),
+    [
+        (
+            lambda: fq.broadcast(ops.RY, [0.1, 0.2]),
+            lambda q: q[[0, 1, 2]],
+            "length 2 for views of length 3",
+        ),
+        (
+            lambda: fq.broadcast(ops.CPhase, [0.1]),
+            lambda q: (q[0:2], q[2:4]),
+            "length 1 for",
+        ),
+        (lambda: fq.broadcast(ops.RY, [0.1]), lambda q: q[0], "single targets"),
+        (lambda: fq.broadcast(_Move, [(0.0, 1.0)]), lambda q: q[[0]], "variable"),
+        (lambda: fq.broadcast(ops.U, [0.1], [0.2, 0.3], 0.0), None, "lengths"),
+        (lambda: fq.broadcast(ops.RY, 0.1), None, "no value per element"),
+        (lambda: fq.broadcast(ops.RY, ["a", 0.2]), lambda q: q[0:2], "real number"),
+    ],
+)
+def test_add_rejects_a_broadcast_that_does_not_fit(broadcast, targets, match):
+    qubits = QuantumRegister(4)
+    p = Program([qubits])
+    with pytest.raises((ValueError, TypeError), match=match):
+        p.add(broadcast(), targets(qubits))
+    assert not p._instructions
+
+
+@pytest.mark.parametrize(
+    ("operation_type", "arguments", "match"),
+    [
+        (ops.RY(0.1), ([0.1],), "takes an Operation subclass"),
+        (list, ([0.1],), "takes an Operation subclass"),
+        (ops.RY, ([0.1], [0.2]), "too many positional arguments"),
+    ],
+)
+def test_broadcast_rejects_what_does_not_fit_a_constructor(
+    operation_type, arguments, match
+):
+    with pytest.raises(TypeError, match=match):
+        fq.broadcast(operation_type, *arguments)
+
+
+@dataclass(frozen=True)
+class _Label(ops.CustomOperation):
+    name = "Label"
+    num_subsystems = 1
+    _accepts_views: ClassVar[bool] = True
+    value: object
+
+
+@dataclass(frozen=True)
+class _Move(ops.CustomOperation):
+    name = "Move"
+    num_subsystems = None
+    _accepts_views: ClassVar[bool] = True
+    positions: object
+
+
+@dataclass(frozen=True)
+class _Place(ops.CustomOperation):
+    name = "Place"
+    _accepts_views: ClassVar[bool] = True
+    position: tuple[float, float]
+    zone: str
+
+    def __post_init__(self):
+        if not (isinstance(self.position, tuple) and len(self.position) == 2):
+            raise ValueError(f"Place.position must be (x, y), got {self.position!r}")
+
+
+@dataclass(frozen=True, init=False)
+class _Scaled(ops.CustomOperation):
+    name = "Scaled"
+    _accepts_views: ClassVar[bool] = True
+    value: float
+
+    def __init__(self, value, scale):
+        object.__setattr__(self, "value", value * scale)
+
+
+def test_add_broadcast_of_custom_operations_gives_each_element_its_entry():
+    qubits = QuantumRegister(3)
+    p = Program([qubits])
+    p.add(fq.broadcast(_Place, [(0.0, 167.5), (14.0, 167.5)], "E1"), qubits[[0, 2]])
+    p.add(fq.broadcast(_Scaled, [1, 2, 3], scale=10), qubits.all())
+    p.add(fq.broadcast(_Label, [(1, 2), [3]]), qubits[[1, 0]])
+    p.add(_Label((1, 2)), qubits[[1, 0]])
+    elements = [
+        element.operation for step in p._instructions for element in step.elements()
+    ]
+    assert elements == [
+        _Place((0.0, 167.5), "E1"),
+        _Place((14.0, 167.5), "E1"),
+        _Scaled(1, 10),
+        _Scaled(2, 10),
+        _Scaled(3, 10),
+        _Label((1, 2)),
+        _Label([3]),
+        _Label((1, 2)),
+        _Label((1, 2)),
+    ]
+    with pytest.raises(ValueError, match="must be \\(x, y\\), got 0.0"):
+        p.add(fq.broadcast(_Place, [0.0, (1.0, 2.0)], "E1"), qubits[[0, 2]])
+    with pytest.raises(ValueError, match="got 0.0"):
+        fq.broadcast(_Place, [(1.0, 2.0), 0.0], "E1")
+    with pytest.raises(TypeError, match="real number"):
+        fq.broadcast(ops.RY, [0.1, "a"])
+
+
+def test_instructions_give_the_broadcast_as_the_operation():
+    qubits = QuantumRegister(3)
+    p = Program([qubits])
+    p.add(fq.broadcast(ops.U, [0.1, 0.2], phi=0.3, lam=[0.4, 0.5]), qubits[[2, 0]])
+    (instruction,) = p.instructions
+    broadcast = instruction.operation
+    assert isinstance(broadcast, fq.Broadcast)
+    assert not isinstance(broadcast, ops.Operation)
+    assert broadcast.operation_type is ops.U
+    assert len(broadcast) == 2
+    assert broadcast.element(1) == ops.U(0.2, 0.3, 0.5)
+    assert instruction.targets == (qubits[[2, 0]],)
+
+
 def test_add_view_runs_target_dependent_validation():
     qudits = GridRegister(1, 2, name="qudits", dim=3)
     p = Program([qudits])
@@ -272,6 +430,29 @@ def test_add_rejects_view_from_foreign_program():
     foreign_qubits = GridRegister(2, 2, name="foreign")  # not in p.quantum_registers
     with pytest.raises(ValueError):
         p.add(ops.RX(0.1), foreign_qubits.row(0))
+
+
+def test_add_rejects_classical_view_as_target_or_condition():
+    qubits = QuantumRegister(2)
+    bits = ClassicalRegister(2)
+    p = Program([qubits], [bits])
+    with pytest.raises(TypeError, match="outputs of Program.measure"):
+        p.add(ops.X, bits[0:2])
+    with pytest.raises(TypeError, match="must be int or RegisterRef"):
+        p.add(ops.X, 0, condition=(bits[0:2], 1))
+
+
+def test_add_records_an_operation_on_views_separately():
+    qubits = QuantumRegister(3)
+    p = Program([qubits])
+    p.add(ops.CZ, (qubits[0], qubits[1]))
+    p.add(ops.CZ, (qubits[[0]], qubits[[2]]))
+    p.add(ops.Put, qubits[[2, 0]])
+    assert [type(step) for step in p._instructions] == [
+        _AppliedOperation,
+        _AppliedOperationArray,
+        _AppliedOperation,
+    ]
 
 
 def test_add_view_target_is_not_treated_as_scalar_ref():

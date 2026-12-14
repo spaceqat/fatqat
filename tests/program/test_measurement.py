@@ -286,12 +286,25 @@ def test_mode_measures_only_into_count_register():
         program.measure(qutrit[0], counts[0])
 
 
-def test_measure_rejects_register_view_target():
+def test_measure_views_store_the_same_measurement_as_tuples():
+    atoms = QuantumRegister(13, name="atoms")
+    bits = ClassicalRegister(3, name="bits")
+    p = Program([atoms], [bits])
+    p.measure(atoms[[0, 11, 12]], bits[0:3])
+    p.measure((atoms[0], atoms[11], atoms[12]), (bits[0], bits[1], bits[2]))
+    assert p._instructions[0] == p._instructions[1]
+
+
+def test_measure_rejects_invalid_views():
     qubits = GridRegister(2, 2, name="qubits")
     cr = ClassicalRegister(4)
     p = Program([qubits], [cr])
-    with pytest.raises(TypeError):
-        p.measure(qubits.row(0), 0)
+    with pytest.raises(ValueError, match="same number of entries"):
+        p.measure(qubits.row(0), cr[0:3])
+    with pytest.raises(TypeError, match="expected a classical register ref"):
+        p.measure(qubits.row(0), qubits.row(1))
+    with pytest.raises(TypeError, match="must be int or RegisterRef"):
+        p.measure((qubits.row(0),), (0, 1))
 
 
 def test_measure_all_dim_mismatch_raises():

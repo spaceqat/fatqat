@@ -26,11 +26,12 @@ quantum or classical register to `Program`.
 ## Register selections
 
 Index a register, for example `q[0]`, to get a
-[`RegisterRef`][fatqat.RegisterRef] for one slot. Index a quantum register
-with several indices, or use [`all()`][fatqat.QuantumRegister.all] or a grid
+[`RegisterRef`][fatqat.RegisterRef] for one slot. Index a register with
+several indices, or use [`all()`][fatqat.QuantumRegister.all] or a grid
 selection helper, to get a [`RegisterView`](#fatqat.RegisterView) for a group
-of quantum slots. See [`Program.add()`][fatqat.Program.add] for which
-operations accept views and how views combine.
+of slots. See [`Program.add()`][fatqat.Program.add] for which operations
+accept views and how views combine. A view of a classical register is
+accepted only by [`Program.measure()`][fatqat.Program.measure].
 
 For a `QuantumRegister(6)` named `q`:
 
@@ -130,10 +131,10 @@ helpers select these slots:
 <a id="fatqat.registers.RegisterView"></a>
 #### class `fatqat.RegisterView` { #fatqat.RegisterView }
 
-Immutable, hashable target returned by indexing a quantum register with
-several indices and by the quantum-register selection helpers. Its
+Immutable, hashable selection returned by indexing a register with several
+indices and by the quantum-register selection helpers. Its
 [`register`](#fatqat.RegisterView.register) attribute identifies the selected
-quantum register. `len(view)` is the number of selected slots, and iterating
+register. `len(view)` is the number of selected slots, and iterating
 over a view gives their [`RegisterRef`][fatqat.RegisterRef] values in order.
 Obtain views by indexing or from register helpers; direct construction is
 unsupported.
@@ -141,9 +142,9 @@ unsupported.
 <a id="fatqat.registers.RegisterView.register"></a>
 ##### attribute `register` { #fatqat.RegisterView.register }
 
-**Type:** `fatqat.QuantumRegister`
+**Type:** `fatqat.Register`
 
-Quantum register containing the selected members.
+Register containing the selected members.
 
 ### Resource layouts
 

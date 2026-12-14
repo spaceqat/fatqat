@@ -72,15 +72,26 @@ at each position:
 
 ```pycon
 >>> atoms = fq.QuantumRegister(4, name="atoms")
->>> array_program = fq.Program([atoms])
+>>> bits = fq.ClassicalRegister(2, name="bits")
+>>> array_program = fq.Program([atoms], [bits])
 >>> array_program.add(ops.RY(0.4), atoms[1:3])
 >>> array_program.add(ops.CZ, (atoms[[0, 2]], atoms[[1, 3]]))
+>>> array_program.measure(atoms[[0, 2]], bits[0:2])
 ```
 
-The `CZ` acts on slots 0 and 1 and on slots 2 and 3. Selections used together
-must have the same length and share no slot. See
+The `CZ` acts on slots 0 and 1 and on slots 2 and 3. Selections used
+together must have the same length and share no slot. The measurement
+writes slots 0 and 2 to classical slots 0 and 1. See
 [register selections](../api/registers.md#register-selections) for the
 accepted forms.
+
+To give each selected slot its own value, wrap the gate type and the values
+in [`fq.broadcast`][fatqat.broadcast]. Here `RX` turns slot 0 by 0.1 and
+slot 3 by 0.2:
+
+```pycon
+>>> array_program.add(fq.broadcast(ops.RX, [0.1, 0.2]), atoms[[0, 3]])
+```
 
 ## Use mid-circuit measurement and feedforward
 
