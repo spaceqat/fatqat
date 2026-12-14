@@ -178,6 +178,8 @@ class _AppliedOperationArray:
             for view, view_indices in zip(self.targets, indices)
         )
         _AppliedOperation(operation=first, targets=targets, condition=self.condition)
+        if isinstance(self.operation, Broadcast):
+            self.elements()
 
     def __len__(self) -> int:
         """Return the number of elements."""
@@ -563,13 +565,14 @@ class Program:
             ``None``.
 
         Raises:
-            TypeError: If ``op`` is not an ``Operation``, if a target or
+            TypeError: If ``op`` is not an ``Operation`` or a `Broadcast`, if a
+                target or
                 condition has an unsupported type or register kind, if an
                 integer operand is ambiguous, or if a condition literal is not
                 an integer.
             ValueError: If target arity is wrong, a target is repeated, a ref
-                or view does not come from the program, ``op`` does not accept a
-                ``RegisterView`` target, grouped views are incompatible, a
+                or view does not come from the program, views used together
+                differ in length or share a slot, a
                 `Broadcast` is not applied to views of a fixed-arity operation
                 or its length differs from theirs, an operation-specific
                 target constraint fails, a condition is empty or a term does
@@ -619,7 +622,7 @@ class Program:
         else:
             operands = (targets,)
         target_refs = tuple(self._resolve_quantum_target(o) for o in operands)
-        if op is Barrier and not operands:
+        if isinstance(op, type(Barrier)) and not operands:
             target_refs = tuple(
                 ref
                 for register in self.quantum_registers
@@ -761,7 +764,8 @@ class Program:
             outputs: Optional classical output position(s). If None, use the
                 first N classical slots in declaration order. Explicit outputs
                 follow measure() operand rules: bare integers require exactly
-                one classical register; otherwise use explicit RegisterRef objects.
+                one classical register; otherwise use explicit RegisterRef
+                objects or a view of a classical register.
 
         Returns:
             ``None``.

@@ -314,8 +314,28 @@ def _validate_range(value: Any, limit: int, label: str) -> tuple[int, int]:
     return start, stop
 
 
+class Selector:
+    """Base of the immutable values that say which members a view selects.
+
+    Each kind gives the flat indices of its members with ``indices``. A view
+    takes its length, its members, and its equality from these indices, so
+    every kind of view behaves the same.
+    """
+
+    def indices(self, register: Register) -> np.ndarray:
+        """Return the flat indices selected in ``register``, in member order.
+
+        Args:
+            register: The register of the view.
+
+        Returns:
+            A one-dimensional integer array.
+        """
+        raise NotImplementedError
+
+
 @dataclass(frozen=True)
-class AllSelector:
+class AllSelector(Selector):
     """Immutable value selecting every member of a quantum register.
 
     Normally created by ``QuantumRegister.all`` rather than directly. Members
@@ -323,10 +343,13 @@ class AllSelector:
     ``GridRegister``.
     """
 
+    def indices(self, register: Register) -> np.ndarray:
+        return np.arange(register.size, dtype=np.intp)
+
 
 @dataclass(frozen=True)
-class RowSelector:
-    """Immutable value selecting one row in increasing column order.
+class RowSelector(Selector):
+    """Immutable value selecting one row of a grid in increasing column order.
 
     Args:
         row: Zero-based row index.
@@ -334,10 +357,13 @@ class RowSelector:
 
     row: int
 
+    def indices(self, register: Register) -> np.ndarray:
+        return self.row * register.cols + np.arange(register.cols, dtype=np.intp)
+
 
 @dataclass(frozen=True)
-class ColumnSelector:
-    """Immutable value selecting one column in increasing row order.
+class ColumnSelector(Selector):
+    """Immutable value selecting one column of a grid in increasing row order.
 
     Args:
         col: Zero-based column index.
@@ -345,9 +371,12 @@ class ColumnSelector:
 
     col: int
 
+    def indices(self, register: Register) -> np.ndarray:
+        return np.arange(register.rows, dtype=np.intp) * register.cols + self.col
+
 
 @dataclass(frozen=True)
-class BlockSelector:
+class BlockSelector(Selector):
     """Immutable value selecting a rectangular sub-block of a grid.
 
     Members are in row-major order inside the selected rectangle. Ranges are
@@ -361,9 +390,13 @@ class BlockSelector:
     rows: tuple[int, int]
     cols: tuple[int, int]
 
+    def indices(self, register: Register) -> np.ndarray:
+        rows = np.arange(*self.rows, dtype=np.intp)[:, np.newaxis]
+        return (rows * register.cols + np.arange(*self.cols, dtype=np.intp)).ravel()
+
 
 @dataclass(frozen=True, eq=False)
-class IndexSelector:
+class IndexSelector(Selector):
     """Immutable value selecting members by flat index, in the order given.
 
     Normally created by indexing a register with a slice, a list, a
@@ -375,18 +408,18 @@ class IndexSelector:
             read-only one-dimensional NumPy integer array.
     """
 
-    indices: np.ndarray
+    selected: np.ndarray
+
+    def indices(self, register: Register) -> np.ndarray:
+        return self.selected
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, IndexSelector):
             return NotImplemented
-        return np.array_equal(self.indices, other.indices)
+        return np.array_equal(self.selected, other.selected)
 
     def __hash__(self) -> int:
-        return hash(self.indices.tobytes())
-
-
-Selector = AllSelector | RowSelector | ColumnSelector | BlockSelector | IndexSelector
+        return hash(self.selected.tobytes())
 
 
 def _selected_indices(index: Any, size: int) -> np.ndarray:
@@ -409,9 +442,9 @@ def _selected_indices(index: Any, size: int) -> np.ndarray:
                 f"an index array must hold integers or booleans, got {index.dtype}"
             )
         indices = index
-    elif index and all(isinstance(item, bool) for item in index):
+    elif index and all(isinstance(item, (bool, np.bool_)) for item in index):
         indices = np.array(index, dtype=bool)
-    elif all(isinstance(item, int) and not isinstance(item, bool) for item in index):
+    elif all(_is_index(item) for item in index):
         try:
             indices = np.array(index, dtype=np.intp)
         except OverflowError:
@@ -441,13 +474,18 @@ def _has_repeats(indices: np.ndarray, size: int) -> bool:
     return np.count_nonzero(selected) != indices.size
 
 
+def _is_index(item: Any) -> bool:
+    """Return whether ``item`` is a Python or NumPy integer and not a boolean."""
+    return isinstance(item, (int, np.integer)) and not isinstance(item, bool)
+
+
 def _raise_for_invalid_items(items: Any, size: int) -> NoReturn:
     """Raise the error for the first invalid item of a selection, in order."""
     seen: set[int] = set()
     for item in items:
-        if isinstance(item, bool):
+        if isinstance(item, (bool, np.bool_)):
             raise TypeError("a register selection cannot mix booleans and integers")
-        if not isinstance(item, int):
+        if not _is_index(item):
             raise TypeError(f"register index must be int, got {type(item)!r}")
         if not 0 <= item < size:
             raise IndexError(
@@ -592,7 +630,7 @@ class GridRegister(QuantumRegister):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class RegisterView:
     """Immutable, hashable selection of members of one register.
 
@@ -600,7 +638,10 @@ class RegisterView:
     as ``reg[0:4]`` or ``reg[[3, 1]]``, or from `QuantumRegister.all`; grid
     registers also provide `GridRegister.row`, `GridRegister.column`, and
     `GridRegister.block`. Direct construction is unsupported. Views compare
-    and hash by their register and selection.
+    and hash by their register and their members: two views of one register
+    are equal when they select the same slots in the same order, however
+    each was made. A view from a helper such as ``all()`` or ``row()``
+    computes its indices when they are needed.
 
     ``len(view)`` is the number of members, and iterating over a view gives
     its members as `RegisterRef` values in order.
@@ -628,6 +669,19 @@ class RegisterView:
     register: Register
     selector: Selector
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, RegisterView):
+            return NotImplemented
+        if self.register != other.register:
+            return False
+        # Equal selectors need no indices; other kinds compare by members.
+        return self.selector == other.selector or np.array_equal(
+            _view_indices(self), _view_indices(other)
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.register, _view_indices(self).tobytes()))
+
     def __len__(self) -> int:
         """Return the number of selected members."""
         return len(_view_indices(self))
@@ -639,26 +693,7 @@ class RegisterView:
 
 def _view_indices(view: RegisterView) -> np.ndarray:
     """Return the flat indices of a view in its documented member order."""
-    register = view.register
-    selector = view.selector
-    if isinstance(selector, IndexSelector):
-        return selector.indices
-    if isinstance(selector, AllSelector):
-        return np.arange(register.size)
-
-    # The remaining selectors can only be produced by GridRegister helpers.
-    if not isinstance(register, GridRegister):  # pragma: no cover - unsupported
-        raise AssertionError(
-            f"{type(selector).__name__} requires a GridRegister, got {register!r}"
-        )
-    if isinstance(selector, RowSelector):
-        return selector.row * register.cols + np.arange(register.cols)
-    if isinstance(selector, ColumnSelector):
-        return np.arange(register.rows) * register.cols + selector.col
-    if isinstance(selector, BlockSelector):
-        rows = np.arange(*selector.rows)[:, np.newaxis]
-        return (rows * register.cols + np.arange(*selector.cols)).ravel()
-    raise AssertionError(f"unhandled selector {selector!r}")  # pragma: no cover
+    return view.selector.indices(view.register)
 
 
 def _view_members(view: RegisterView) -> tuple[RegisterRef, ...]:

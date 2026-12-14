@@ -10,7 +10,7 @@ from typing import Any, Callable, TypeVar
 
 import numpy as np
 
-from ._broadcast import Broadcast, _holds_objects
+from ._broadcast import Broadcast, _holds_objects, _per_element
 from .errors import BackendValidationError
 from .parameters import Parameter, ParameterVector
 
@@ -327,7 +327,11 @@ def _bind_operation(operation: Any, values: Mapping[Parameter, object]) -> Any:
             operation.operation_type,
             {name: bound(value) for name, value in operation._common.items()},
             {
-                name: tuple(map(bound, entries)) if _holds_objects(entries) else entries
+                name: (
+                    _per_element(map(bound, entries))
+                    if _holds_objects(entries)
+                    else entries
+                )
                 for name, entries in operation._per_element.items()
             },
         )

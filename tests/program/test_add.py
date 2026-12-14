@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import fatqat as fq
-from fatqat.program import Program, _AppliedOperation, _AppliedOperationArray
+from fatqat.program import Program, _AppliedOperation
 import fatqat.operations as ops
 from fatqat.registers import (
     ClassicalRegister,
@@ -208,15 +208,6 @@ def test_accepts_views_is_deprecated_and_has_no_effect():
     assert len(p._instructions[0]) == 2
 
 
-@pytest.mark.parametrize("op", [ops.Pair, ops.Unpair])
-def test_add_accepts_view_pair_for_pairing_operations(op):
-    atoms = QuantumRegister(4, name="atoms")
-    p = Program([atoms])
-    p.add(op, (atoms[[0, 2]], atoms[[1, 3]]))
-    (step,) = p._instructions
-    assert step.targets == (atoms[[0, 2]], atoms[[1, 3]])
-
-
 @pytest.mark.parametrize(
     "views",
     [
@@ -225,6 +216,7 @@ def test_add_accepts_view_pair_for_pairing_operations(op):
         lambda q, g: (g.row(0), q[[0, 1, 2]]),
         lambda q, g: (g.row(1), g[[2, 1, 0]]),
         lambda q, g: (g.column(0), g[[1, 4]]),
+        lambda q, g: (g.block((0, 1), (0, 3)), g.block((1, 2), (0, 3))),
     ],
 )
 def test_add_accepts_disjoint_equal_length_views_of_any_kind(views):
@@ -241,6 +233,11 @@ def test_add_accepts_disjoint_equal_length_views_of_any_kind(views):
     [
         (lambda q, g: (q[[0, 1]], q[[1, 2]]), "appears more than once"),
         (lambda q, g: (g.row(0), g[[3, 4, 0]]), "appears more than once"),
+        (lambda q, g: (q.all(), q.all()), "appears more than once"),
+        (
+            lambda q, g: (g.block((0, 2), (0, 1)), g.block((1, 2), (0, 2))),
+            "appears more than once",
+        ),
         (lambda q, g: (q[[0, 2]], q[[1]]), "unequal length"),
         (lambda q, g: (g.row(0), q.all()), "unequal length"),
         (lambda q, g: (q[0], q[[1, 3]]), "mixes a scalar target with a view"),
@@ -272,7 +269,9 @@ def test_add_barrier_without_targets_covers_every_quantum_slot():
     second = GridRegister(1, 2, name="b")
     p = Program([first, second])
     p.add(ops.Barrier)
-    assert p._instructions[0].targets == (first[0], first[1], second[0], second[1])
+    p.add(type(ops.Barrier)())
+    every_slot = (first[0], first[1], second[0], second[1])
+    assert [step.targets for step in p._instructions] == [every_slot, every_slot]
     with pytest.raises(ValueError, match="at least one target"):
         p.add(ops.Reset)
     with pytest.raises(ValueError, match="at least one target"):
@@ -290,8 +289,14 @@ def _broadcast_cases():
     vector = fq.ParameterVector("a", 2)
     return [
         (fq.broadcast(ops.RY, [0.1, 0.2]), [ops.RY(0.1), ops.RY(0.2)]),
-        (fq.broadcast(ops.RY, theta=(0.1, 0.2)), [ops.RY(0.1), ops.RY(0.2)]),
+        (fq.broadcast(ops.RY, theta=[0.1, 0.2]), [ops.RY(0.1), ops.RY(0.2)]),
+        (
+            fq.broadcast(ops.RY, np.array([0.1, vector[1]])),
+            [ops.RY(0.1), ops.RY(vector[1])],
+        ),
         (fq.broadcast(ops.RY, np.array([1, 2])), [ops.RY(1), ops.RY(2)]),
+        (fq.broadcast(ops.RY, [1, 2]), [ops.RY(1), ops.RY(2)]),
+        (fq.broadcast(ops.RY, [1, 0.5]), [ops.RY(1), ops.RY(0.5)]),
         (fq.broadcast(ops.RY, vector), [ops.RY(vector[0]), ops.RY(vector[1])]),
         (
             fq.broadcast(ops.U, [0.1, 0.2], 0.3, lam=np.array([0.4, 0.5])),
@@ -330,13 +335,24 @@ def test_add_broadcast_gives_element_i_entry_i_of_each_value(broadcast, expected
         (lambda: fq.broadcast(_Move, [(0.0, 1.0)]), lambda q: q[[0]], "variable"),
         (lambda: fq.broadcast(ops.U, [0.1], [0.2, 0.3], 0.0), None, "lengths"),
         (lambda: fq.broadcast(ops.RY, 0.1), None, "no value per element"),
-        (lambda: fq.broadcast(ops.RY, ["a", 0.2]), lambda q: q[0:2], "real number"),
+        (lambda: fq.broadcast(ops.RY, []), None, "no elements"),
+        (lambda: fq.broadcast(ops.SwapLevels, [0, 1], [1, 1]), None, "j != k"),
+        (
+            lambda: fq.broadcast(ops.SwapLevels, np.array([0, 1]), np.array([1, 1])),
+            None,
+            "j != k",
+        ),
+        (
+            lambda: fq.broadcast(ops.SwapLevels, [0, 0], [1, 5]),
+            lambda q: q[0:2],
+            "invalid for target dimension",
+        ),
     ],
 )
 def test_add_rejects_a_broadcast_that_does_not_fit(broadcast, targets, match):
     qubits = QuantumRegister(4)
     p = Program([qubits])
-    with pytest.raises((ValueError, TypeError), match=match):
+    with pytest.raises(ValueError, match=match):
         p.add(broadcast(), targets(qubits))
     assert not p._instructions
 
@@ -347,6 +363,10 @@ def test_add_rejects_a_broadcast_that_does_not_fit(broadcast, targets, match):
         (ops.RY(0.1), ([0.1],), "takes an Operation subclass"),
         (list, ([0.1],), "takes an Operation subclass"),
         (ops.RY, ([0.1], [0.2]), "too many positional arguments"),
+        (ops.RY, ([0.1, True],), "must be a real number"),
+        (ops.RY, (np.array([False, True]),), "must be a real number"),
+        (ops.RY, (np.array([0.1, 0.2j]),), "must be a real number"),
+        (ops.RY, (np.array([[0.1], [0.2]]),), "must be a real number"),
     ],
 )
 def test_broadcast_rejects_what_does_not_fit_a_constructor(
@@ -396,6 +416,7 @@ def test_add_broadcast_of_custom_operations_gives_each_element_its_entry():
     p.add(fq.broadcast(_Place, [(0.0, 167.5), (14.0, 167.5)], "E1"), qubits[[0, 2]])
     p.add(fq.broadcast(_Scaled, [1, 2, 3], scale=10), qubits.all())
     p.add(fq.broadcast(_Label, [(1, 2), [3]]), qubits[[1, 0]])
+    p.add(fq.broadcast(_Place, (1.0, 2.0), ["E1", "E2"]), qubits[[0, 1]])
     p.add(_Label((1, 2)), qubits[[1, 0]])
     elements = [
         element.operation for step in p._instructions for element in step.elements()
@@ -408,6 +429,8 @@ def test_add_broadcast_of_custom_operations_gives_each_element_its_entry():
         _Scaled(3, 10),
         _Label((1, 2)),
         _Label([3]),
+        _Place((1.0, 2.0), "E1"),
+        _Place((1.0, 2.0), "E2"),
         _Label((1, 2)),
         _Label((1, 2)),
     ]
@@ -456,19 +479,6 @@ def test_add_rejects_classical_view_as_target_or_condition():
         p.add(ops.X, bits[0:2])
     with pytest.raises(TypeError, match="must be int or RegisterRef"):
         p.add(ops.X, 0, condition=(bits[0:2], 1))
-
-
-def test_add_records_an_operation_on_views_separately():
-    qubits = QuantumRegister(3)
-    p = Program([qubits])
-    p.add(ops.CZ, (qubits[0], qubits[1]))
-    p.add(ops.CZ, (qubits[[0]], qubits[[2]]))
-    p.add(ops.Put, qubits[[2, 0]])
-    assert [type(step) for step in p._instructions] == [
-        _AppliedOperation,
-        _AppliedOperationArray,
-        _AppliedOperation,
-    ]
 
 
 def test_add_view_target_is_not_treated_as_scalar_ref():

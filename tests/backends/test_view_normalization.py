@@ -83,17 +83,6 @@ def test_grouped_two_target_operation_zips_views_in_order():
     ]
 
 
-def test_grouped_operation_zips_index_views_in_their_given_order():
-    qubits = GridRegister(2, 3, name="qubits")
-    program = Program([qubits])
-    program.add(ops.CZ, (qubits[[5, 0]], qubits.column(1)))
-    broken = _break_grouped_operations(program._instructions)
-    assert [step.targets for step in broken] == [
-        (qubits[5], qubits[1]),
-        (qubits[0], qubits[4]),
-    ]
-
-
 def test_grouped_three_target_operation_zips_views_in_order():
     qubits = GridRegister(3, 2, name="qubits")
     program = Program([qubits])

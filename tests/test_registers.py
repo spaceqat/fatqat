@@ -424,6 +424,7 @@ def test_register_len_matches_size_and_iteration():
         (range(1, 4), [1, 2, 3]),
         ([True, False, True, False, False, True], [0, 2, 5]),
         (np.array([5, 1]), [5, 1]),
+        ([np.int64(5), 1], [5, 1]),
         (np.array([False, True, False, False, True, False]), [1, 4]),
     ],
 )
@@ -462,6 +463,16 @@ def test_selections_compare_by_register_and_ordered_indices():
     assert {qubits[[0, 2]]: "even"}[qubits[0:4:2]] == "even"
 
 
+def test_views_from_helpers_compare_by_their_members_like_any_view():
+    grid = GridRegister(2, 3, name="grid")
+    assert grid.all() == grid[0:6]
+    assert grid.row(1) == grid[[3, 4, 5]] == grid.block((1, 2), (0, 3))
+    assert grid.column(2) == grid[2::3]
+    assert hash(grid.row(1)) == hash(grid[[3, 4, 5]])
+    assert grid.row(1) != grid[[5, 4, 3]]
+    assert {grid.all(): "all"}[grid[range(6)]] == "all"
+
+
 def test_selection_does_not_follow_later_changes_to_the_index_array():
     qubits = QuantumRegister(4)
     indices = np.array([0, 2])
@@ -477,6 +488,7 @@ def test_selection_does_not_follow_later_changes_to_the_index_array():
         ({0, 2}, TypeError, "must be int"),
         ([0, 2.0], TypeError, "must be int"),
         ([True, 1], TypeError, "mix booleans and integers"),
+        ([np.bool_(True), np.int64(1)], TypeError, "mix booleans and integers"),
         (np.array([0.0, 1.0]), TypeError, "integers or booleans"),
         ([0, 4], IndexError, "out of range"),
         ([-1], IndexError, "negative indexing"),

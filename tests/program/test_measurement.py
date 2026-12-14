@@ -293,6 +293,10 @@ def test_measure_views_store_the_same_measurement_as_tuples():
     p.measure(atoms[[0, 11, 12]], bits[0:3])
     p.measure((atoms[0], atoms[11], atoms[12]), (bits[0], bits[1], bits[2]))
     assert p._instructions[0] == p._instructions[1]
+    more_bits = ClassicalRegister(13, name="more")
+    all_atoms = Program([atoms], [bits, more_bits])
+    all_atoms.measure_all(outputs=more_bits[::-1])
+    assert all_atoms._instructions[0].outputs == tuple(more_bits[::-1])
 
 
 def test_measure_rejects_invalid_views():

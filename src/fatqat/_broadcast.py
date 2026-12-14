@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -32,29 +32,15 @@ class Broadcast:
     operation_type: type[Operation]
     _common: dict[str, Any]
     _per_element: dict[str, np.ndarray | tuple]
+    # The operations, built once here, which also checks every element.
+    _elements: tuple[Operation, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        # Real numbers in an array are checked by its data type and the first
-        # element; other entries only by building the operation of each.
-        checked = (
-            len(self) if any(map(_holds_objects, self._per_element.values())) else 1
-        )
-        for index in range(checked):
-            self.element(index)
+        length = len(next(iter(self._per_element.values())))
+        elements = tuple(self._build(index) for index in range(length))
+        object.__setattr__(self, "_elements", elements)
 
-    def __len__(self) -> int:
-        """Return the number of elements."""
-        return len(next(iter(self._per_element.values())))
-
-    def element(self, index: int) -> Operation:
-        """Return the operation of element ``index``.
-
-        Args:
-            index: Position of the element, from ``0`` to ``len() - 1``.
-
-        Returns:
-            The operation built from entry ``index`` of each per-element value.
-        """
+    def _build(self, index: int) -> Operation:
         values = {}
         for argument, entries in self._per_element.items():
             entry = entries[index]
@@ -63,6 +49,21 @@ class Broadcast:
             values[argument] = entry
         return self.operation_type(**self._common, **values)
 
+    def __len__(self) -> int:
+        """Return the number of elements."""
+        return len(self._elements)
+
+    def element(self, index: int) -> Operation:
+        """Return the operation of element ``index``.
+
+        Args:
+            index: Position of the element.
+
+        Returns:
+            The operation built from entry ``index`` of each per-element value.
+        """
+        return self._elements[index]
+
 
 def broadcast(
     operation_type: type[Operation], /, *args: Any, **kwargs: Any
@@ -70,12 +71,11 @@ def broadcast(
     """Give values per element to an operation applied to register views.
 
     The arguments are those of the constructor of ``operation_type``. A list,
-    a tuple, a NumPy array, or a `ParameterVector` gives one value per
-    element, along its first axis. Any other value is the same for every
-    element. For many elements, give real numbers as a NumPy array: its
-    entries are checked together, and the entries of any other sequence one
-    by one. The constructor must take these values by name, so an operation
-    whose constructor takes ``*args`` cannot be broadcast.
+    a NumPy array, or a `ParameterVector` gives one value per element, along
+    its first axis. Any other value, a tuple included, is the same for every
+    element. The operation of every element is checked when the broadcast is
+    made and added. The constructor must take these values by name, so an
+    operation whose constructor takes ``*args`` cannot be broadcast.
 
     Args:
         operation_type: A `fatqat.operations.Operation` subclass.
@@ -89,8 +89,8 @@ def broadcast(
     Raises:
         TypeError: If ``operation_type`` is not an ``Operation`` subclass, or
             the arguments do not fit its constructor.
-        ValueError: If no value is given per element, or the per-element
-            values differ in length. The constructor of ``operation_type``
+        ValueError: If no value is given per element, the per-element values
+            differ in length, or they are empty. The constructor of ``operation_type``
             also raises its own errors for the values of an element.
     """
     # Imported here: the operations package imports this module indirectly.
@@ -113,7 +113,7 @@ def broadcast(
             raise TypeError(
                 f"broadcast of {name}: argument {argument!r} cannot be given by name"
             )
-        if isinstance(value, (list, tuple, np.ndarray, ParameterVector)):
+        if isinstance(value, (list, np.ndarray, ParameterVector)):
             per_element[argument] = _per_element(value)
         else:
             common[argument] = value
@@ -128,27 +128,31 @@ def broadcast(
             f"broadcast of {name} has values per element of different lengths "
             f"{lengths}"
         )
+    if 0 in lengths.values():
+        raise ValueError(f"broadcast of {name} has no elements")
     return Broadcast(operation_type, common, per_element)
 
 
 def _per_element(value: Any) -> np.ndarray | tuple:
-    """Store values per element: real numbers as a read-only array.
+    """Store values per element: numbers of one type as a read-only array.
 
-    A NumPy array is copied. Any other sequence of entries that are not all
-    real numbers is kept as a tuple of its entries.
+    That is a NumPy array that does not hold objects, or a sequence whose
+    entries are all ``float`` or all ``int``. Any other sequence is kept as a
+    tuple of its entries, unchanged.
     """
-    if isinstance(value, np.ndarray):
-        if value.ndim == 0:
-            raise ValueError("a NumPy array of values per element needs an axis")
-        array = np.array(value)
-    else:
+    if not isinstance(value, np.ndarray):
         entries = tuple(value)
+        if set(map(type, entries)) not in ({float}, {int}):
+            return entries
         try:
-            array = np.asarray(entries)
-        except ValueError:
+            value = np.array(entries)
+        except OverflowError:
             return entries
-        if array.ndim != 1 or array.dtype.kind not in "iuf":
-            return entries
+    if value.dtype == object:
+        return tuple(value)
+    if value.ndim == 0:
+        raise ValueError("a NumPy array of values per element needs an axis")
+    array = np.array(value)
     array.flags.writeable = False
     return array
 

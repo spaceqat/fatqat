@@ -170,6 +170,7 @@ def test_broadcast_round_trips_with_values_per_element():
     program.add(fq.broadcast(ops.U, np.array([0.1, 0.2]), angles[1], 0.0), atoms[1:3])
     positions = [(0.0, 167.5), (14.0, 167.5)]
     program.add(fq.broadcast(_ValueOperation, positions, label="E1"), atoms[[0, 2]])
+    program.add(fq.broadcast(_ValueOperation, (0.0, 1.0), ["E1", "E2"]), atoms[[1, 3]])
 
     loaded = _round_trip(program, parameters=[angles])
 
@@ -181,7 +182,7 @@ def test_broadcast_round_trips_with_values_per_element():
         ]
 
     assert elements(loaded) == elements(program)
-    assert [len(item.operation) for item in loaded.instructions] == [3, 2, 2, 2]
+    assert [len(item.operation) for item in loaded.instructions] == [3, 2, 2, 2, 2]
     assert loaded.instructions[2].operation.element(1) == ops.U(0.2, angles[1], 0.0)
 
 

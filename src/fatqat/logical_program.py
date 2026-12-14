@@ -159,7 +159,7 @@ class LogicalProgram(Program):
                 - ``int``: Zero-based index when there is exactly one
                   quantum register.
                 - `RegisterRef`: A slot from a quantum register in this program.
-                - `RegisterView`: A selection for a gate that supports views.
+                - `RegisterView`: A selection of several slots.
                   Provide one view per operand, all of the same length. Do
                   not mix views and scalar targets, or select a slot in more
                   than one view.

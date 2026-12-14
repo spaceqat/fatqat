@@ -67,12 +67,6 @@ def test_validate_targets_hook_is_called_with_resolved_targets():
 # ---------------------------------------------------------------------------
 
 
-def test_applied_operation_array_accepts_view_for_view_capable_operation():
-    qubits = GridRegister(2, 2, name="qubits")
-    ao = _AppliedOperationArray(operation=ops.RX(0.1), targets=(qubits.row(0),))
-    assert ao.targets == (qubits.row(0),)
-
-
 def test_applied_operation_array_elements_take_entry_i_on_member_i():
     qubits = QuantumRegister(4)
     condition = ((ClassicalRegister(1)[0], 1),)
@@ -127,33 +121,12 @@ def test_applied_operation_array_validates_targets_once_on_first_element():
 # ---------------------------------------------------------------------------
 
 
-def test_applied_operation_array_rejects_same_view_repeated():
-    qubits = GridRegister(2, 2, name="qubits")
-    with pytest.raises(ValueError, match="appears more than once"):
-        _AppliedOperationArray(operation=ops.CX, targets=(qubits.row(0), qubits.row(0)))
-
-
 def test_applied_operation_array_accepts_disjoint_views_of_different_kinds():
     qubits = GridRegister(3, 3, name="qubits")
     other = QuantumRegister(3, name="other")
     targets = (qubits.row(0), qubits.block((1, 2), (0, 3)), other.all())
     ao = _AppliedOperationArray(operation=ops.CCX, targets=targets)
     assert ao.targets == targets
-
-
-def test_applied_operation_array_rejects_unequal_cardinality_across_registers():
-    small = GridRegister(2, 3, name="small")
-    large = GridRegister(2, 5, name="large")
-    with pytest.raises(ValueError, match="unequal length"):
-        _AppliedOperationArray(operation=ops.CX, targets=(small.row(0), large.row(0)))
-
-
-def test_applied_operation_array_accepts_disjoint_rows_same_register():
-    qubits = GridRegister(2, 2, name="qubits")
-    ao = _AppliedOperationArray(
-        operation=ops.CX, targets=(qubits.row(0), qubits.row(1))
-    )
-    assert ao.targets == (qubits.row(0), qubits.row(1))
 
 
 def test_applied_operation_array_validates_nonfirst_ternary_view_pair():
@@ -164,37 +137,6 @@ def test_applied_operation_array_validates_nonfirst_ternary_view_pair():
             operation=ops.CCX,
             targets=(first.row(0), other.row(0), other.row(0)),
         )
-
-
-def test_applied_operation_array_rejects_scalar_view_mixture_for_ternary_gate():
-    qubits = GridRegister(3, 2, name="qubits")
-    with pytest.raises(ValueError, match="mixes a scalar target with a view"):
-        _AppliedOperationArray(
-            operation=ops.CCX,
-            targets=(qubits.row(0), qubits.row(1), qubits[4]),
-        )
-
-
-def test_applied_operation_array_rejects_overlapping_blocks():
-    qubits = GridRegister(2, 3, name="qubits")
-    first = qubits.block(rows=(0, 2), cols=(0, 2))
-    second = qubits.block(rows=(0, 2), cols=(1, 3))  # shares column 1
-    with pytest.raises(ValueError, match="appears more than once"):
-        _AppliedOperationArray(operation=ops.CX, targets=(first, second))
-
-
-def test_applied_operation_array_accepts_non_overlapping_equal_size_blocks():
-    qubits = GridRegister(2, 4, name="qubits")
-    first = qubits.block(rows=(0, 2), cols=(0, 2))
-    second = qubits.block(rows=(0, 2), cols=(2, 4))
-    ao = _AppliedOperationArray(operation=ops.CX, targets=(first, second))
-    assert ao.targets == (first, second)
-
-
-def test_applied_operation_array_rejects_all_paired_with_all():
-    qubits = GridRegister(2, 2, name="qubits")
-    with pytest.raises(ValueError, match="appears more than once"):
-        _AppliedOperationArray(operation=ops.CX, targets=(qubits.all(), qubits.all()))
 
 
 def test_zero_arity_operation_class_is_legal():

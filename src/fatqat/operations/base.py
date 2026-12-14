@@ -101,10 +101,11 @@ class Operation:
         The base implementation accepts every target tuple. Override this hook
         when an operation parameter depends on a target property such as local
         dimension. Scalar-target errors arise from `fatqat.Program.add`.
-        For fixed-arity views, the hook runs once, on the targets at the first
-        position; every position of a view lies in the same register. A
-        variable-arity view is expanded first and validated once as its
-        complete scalar target tuple.
+        For fixed-arity views, the hook runs on the targets at the first
+        position; every position of a view lies in the same register. With a
+        `fatqat.Broadcast` it runs at every position. A variable-arity view
+        is expanded first and validated once as its complete scalar target
+        tuple.
 
         Args:
             targets: Resolved scalar `fatqat.RegisterRef` values in operand order.

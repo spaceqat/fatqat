@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from . import operations as ops
-from ._broadcast import Broadcast, broadcast
+from ._broadcast import Broadcast, _per_element
 from ._pulse_values import PulseControl
 from ._waveforms import SampledWaveform
 from .operations import Measurement, Operation
@@ -157,11 +157,11 @@ class _Writer:
             index = self.parameters.setdefault(value, len(self.parameters))
             return {_TAG: "parameter", "id": index}
         if isinstance(value, Broadcast):
-            values = {**value._common, **value._per_element}
             return {
                 _TAG: "broadcast",
                 "type": _type_name(value.operation_type, path),
-                "values": self.value(values, path),
+                "common": self.value(value._common, path),
+                "per_element": self.value(value._per_element, path),
             }
         return self.object(value, path)
 
@@ -243,7 +243,7 @@ def _encode_selector(selector: Any) -> dict[str, Any]:
             "cols": list(selector.cols),
         }
     if isinstance(selector, IndexSelector):
-        return {"kind": "indices", "indices": selector.indices.tolist()}
+        return {"kind": "indices", "indices": selector.selected.tolist()}
     raise TypeError(f"unknown register selector {selector!r}")  # pragma: no cover
 
 
@@ -354,7 +354,12 @@ class _Reader:
             cls = _BUILTIN_BY_NAME.get(data["type"]) or _resolve_class(
                 data["type"], path
             )
-            return broadcast(cls, **self.value(data["values"], path))
+            per_element = self.value(data["per_element"], path)
+            return Broadcast(
+                cls,
+                self.value(data["common"], path),
+                {name: _per_element(values) for name, values in per_element.items()},
+            )
         return self.object(data, path)
 
     def object(self, data: Mapping[str, Any], path: str) -> Any:

@@ -252,6 +252,26 @@ def test_real_boundary_preserves_frame_ledger_for_later_drive(make_backend):
     assert np.allclose(boundary_state, continuous_state, atol=2e-7)
 
 
+def test_views_and_broadcast_match_the_loop_over_single_gates(make_backend):
+    backend = make_backend()
+    qubits = fq.QuantumRegister(2, name="q")
+    grouped = fq.Program([qubits])
+    grouped.add(ops.RZ(0.3), qubits[[0, 1]])
+    grouped.add(fq.broadcast(ops.RX, [0.7, 0.2]), qubits[[1, 0]])
+    loop = fq.Program([qubits])
+    loop.add(ops.RZ(0.3), qubits[0])
+    loop.add(ops.RZ(0.3), qubits[1])
+    loop.add(ops.RX(0.7), qubits[1])
+    loop.add(ops.RX(0.2), qubits[0])
+
+    def state(program):
+        config = {"counts": False, "final_state": True}
+        result = backend.run(program, result_config=config).result()
+        return result.get_density_matrix().full()
+
+    assert np.allclose(state(grouped), state(loop), atol=1e-12)
+
+
 def test_reset_and_both_guarded_boundary_outcomes_preserve_later_frame_use(
     make_backend,
 ):

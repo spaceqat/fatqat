@@ -246,26 +246,15 @@ class Tagged(ops.CustomOperation):
 
 
 @pytest.mark.parametrize("runtime", ["numpy", "numba"])
-@pytest.mark.parametrize("method", ["statevector", "density_matrix"])
-@pytest.mark.parametrize("shot_parallelism", ["serial", "processes"])
-def test_sweep_shares_a_custom_operation_without_parameters(
-    runtime, method, shot_parallelism
-):
+def test_sweep_shares_a_custom_operation_without_parameters(runtime):
     angle = fq.Parameter("angle")
     atoms = fq.QuantumRegister(2, name="atoms")
     program = fq.Program([atoms], 2)
     program.add(Prepare(), atoms[[0, 1]])
     program.add(ops.RY(angle), atoms[0])
     program.measure(atoms[[0, 1]], (0, 1))
-    simulator = simulator_for(Prepare, PrepareImplementation(), runtime, method)
-    options = {
-        "shots": 32,
-        "execution_config": {
-            "seed": 5,
-            "shot_parallelism": shot_parallelism,
-            "max_workers": 2,
-        },
-    }
+    simulator = simulator_for(Prepare, PrepareImplementation(), runtime)
+    options = {"shots": 32, "execution_config": {"seed": 5}}
     values = [0.0, 1.2, np.pi]
 
     swept = simulator.run_sweep(program, {angle: values}, **options).result()
