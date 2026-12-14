@@ -461,7 +461,7 @@ class _PulseBackend(ABC):
             return None
         if self._method == "density_matrix":
             return "density_matrix"
-        if facts.has_potentially_active_lindblad:
+        if facts.has_potentially_active_lindblad or facts.has_reset:
             return "trajectory"
         return "statevector"
 
