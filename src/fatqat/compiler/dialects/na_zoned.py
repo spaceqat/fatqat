@@ -72,7 +72,12 @@ class ZonedPlan:
 
 
 def verify_zoned_plan(plan: object) -> None:
-    """Validate a physical plan and replay its atom positions locally."""
+    """Validate a physical plan and replay its atom positions locally.
+
+    Checks schema types, declared registers, unique operation IDs, position
+    continuity across events, and that distinct atoms occupy distinct
+    coordinates in ``initial_placement`` and after every ``MoveEvent``.
+    """
 
     if type(plan) is not ZonedPlan:
         raise ValidationError("expected ZonedPlan")

@@ -335,11 +335,13 @@ def _compile_single_cz(initial_mapping, gate_sites, *, parking_dist=1):
         (((0, 0), (4, 1), (0, 1), (1, 2), (2, 0)), ((1, 8), (4, 9))),
         (((0, 0), (4, 1), (0, 1), (1, 0), (-1, 1)), ((3, 30), (6, 33))),
         (((0, 0), (3, 7), (0, 3), (-1, 0), (1, 0)), ((0, 6), (3, 7))),
+        (((0, 0), (4, 1), (1, 3)), ((4.1, 12.3), (8.1, 12.3))),
     ),
     ids=(
         "occupied-detour-end",
         "occupied-horizontal-segment",
         "blocked-nearby-detours",
+        "floating-point-collinear-obstacle",
     ),
 )
 def test_internal_compile_routes_around_stationary_atoms(initial_mapping, gate_sites):

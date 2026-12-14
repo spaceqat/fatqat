@@ -2,6 +2,23 @@
 
 Derived from the bundled ZAP router under the MIT License; see LICENSE in this
 package.
+
+Rearrangement planning (``Router.process_rearrangement``) resolves AOD column
+conflicts and stationary-atom collisions before emitting instructions:
+
+1. **Column-wise parking (``_plan_parking``):** Any AOD column sharing an
+   active row with a stationary atom is shifted horizontally as a unit by a
+   multiple of ``parking_dist`` while preserving strict column order. Tightly
+   packed neighboring AOD columns are absorbed into the shifted run when needed.
+2. **Joint move and detour validation (``_plan_rearrangement``):** Direct
+   ``BigMove`` paths blocked by stationary atoms receive a one-step detour and
+   trailing ``Park`` return. Every sub-batch (initial ``Park``, ``BigMove``,
+   trailing ``Park``) is verified via ``_batch_move_is_clear`` for distinct
+   destinations, tolerance-safe path clearance, and pairwise ``compatible_2D``
+   AOD ordering, trying both shift directions ``(+1, -1)``.
+3. **Fallbacks:** If no joint batch fits in either direction, multi-atom
+   batches split recursively in half; a single obstructed atom routes around
+   all stationary sites via ``_find_detour``.
 """
 
 # pylint: disable=consider-using-enumerate,consider-using-generator
@@ -14,6 +31,15 @@ from itertools import combinations
 
 from .placer import Placer
 
+_PATH_COLLISION_TOL = 1e-9
+
+
+def _is_blocked_x(candidate: float | int, blocked_xs: set[float | int]) -> bool:
+    """Return whether ``candidate`` coincides with a blocked column within tolerance."""
+    return candidate in blocked_xs or any(
+        abs(candidate - blocked) <= _PATH_COLLISION_TOL for blocked in blocked_xs
+    )
+
 
 def _assign_parking_run(
     run: list[float | int],
@@ -24,9 +50,17 @@ def _assign_parking_run(
     bounds: dict[float | int, tuple[float | int, float | int]],
     direction: int,
 ) -> list[float | int] | None:
-    """Find nearby parking positions while leaving room for every later column."""
-    # Reserve the rightmost feasible position of each column first. The forward
-    # pass can then choose any closer position without crowding out its neighbors.
+    """Assign strictly increasing parking x-coordinates for one contiguous AOD run.
+
+    Each column ``x`` in ``run`` must shift by a multiple of ``parking_dist``,
+    stay within ``(left, right)`` and its row-obstacle ``bounds[x]``, avoid
+    ``blocked_xs``, and preserve strict left-to-right column order.
+
+    A backward pass first reserves the rightmost feasible target ``latest[i]``
+    for every column so later columns still have room. A forward pass then
+    picks each column's nearest feasible offset inside ``(lower, latest[i]]``,
+    preferring ``direction`` when equidistant.
+    """
     latest = [math.inf] * len(run)
     upper = right
     for i in reversed(range(len(run))):
@@ -41,7 +75,7 @@ def _assign_parking_run(
             candidate = x + step * parking_dist
             if candidate <= max(left, lower_bound):
                 return None
-            if candidate < upper and candidate not in blocked_xs:
+            if candidate < upper and not _is_blocked_x(candidate, blocked_xs):
                 break
         else:
             return None
@@ -62,7 +96,12 @@ def _assign_parking_run(
 
 
 def _nearest_parking_x(x, lower, upper, blocked_xs, parking_dist, direction):
-    """Pick the nearest lattice point between the exclusive lower and inclusive upper bounds."""
+    """Pick the nearest unblocked lattice point ``x + k * parking_dist`` in ``(lower, upper]``.
+
+    Tries ``+direction`` before ``-direction`` at each step distance. Scanning
+    ``len(blocked_xs) + 2`` steps past ``first_step`` guarantees finding an open
+    slot whenever one exists in the interval.
+    """
     if x >= upper:
         return upper
 
@@ -70,7 +109,7 @@ def _nearest_parking_x(x, lower, upper, blocked_xs, parking_dist, direction):
     for step in range(first_step, first_step + len(blocked_xs) + 2):
         for sign in (direction, -direction):
             candidate = x + sign * step * parking_dist
-            if lower < candidate <= upper and candidate not in blocked_xs:
+            if lower < candidate <= upper and not _is_blocked_x(candidate, blocked_xs):
                 return candidate
     return None
 
@@ -83,7 +122,13 @@ def _choose_parking_columns(
     bounds: dict[float | int, tuple[float | int, float | int]] | None = None,
     direction: int = 1,
 ) -> dict[float | int, float | int] | None:
-    """Return order-preserving parking shifts or None if the columns cannot fit."""
+    """Compute order-preserving x-shifts for blocked AOD columns, or ``None`` if impossible.
+
+    Groups columns in ``moving`` into maximal contiguous runs bounded by their
+    unmoved neighbors in ``all_aod_xs``. If a run cannot fit between those
+    neighbors, the adjacent unmoved column(s) are absorbed into ``moving`` and
+    planning retries until all runs fit or the entire column set fails.
+    """
     moving = {x for x in all_aod_xs if x in blocked_xs}
     if not moving:
         return {}
@@ -124,20 +169,49 @@ def _choose_parking_columns(
             return mapping
 
 
-def _path_is_clear(start, end, stationary):
-    """Check a straight segment, including its destination, against stationary atoms."""
-    x0, y0 = start
-    x1, y1 = end
-    left, right = sorted((x0, x1))
-    bottom, top = sorted((y0, y1))
-    dx, dy = x1 - x0, y1 - y0
-    return not any(
-        left <= x <= right and bottom <= y <= top and dx * (y - y0) == dy * (x - x0)
-        for x, y in stationary
-    )
+def _point_to_segment_distance(
+    point: tuple[float, float],
+    start: tuple[float, float],
+    end: tuple[float, float],
+) -> float:
+    """Return the Euclidean distance from ``point`` to the closed segment ``[start, end]``."""
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    vx = point[0] - start[0]
+    vy = point[1] - start[1]
+    length_sq = dx * dx + dy * dy
+    if length_sq == 0.0:
+        return math.hypot(vx, vy)
+    t = min(1.0, max(0.0, (vx * dx + vy * dy) / length_sq))
+    return math.hypot(vx - t * dx, vy - t * dy)
+
+
+def _path_is_clear(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    stationary,
+    *,
+    tol: float = _PATH_COLLISION_TOL,
+) -> bool:
+    """Return whether the closed segment ``[start, end]`` avoids all ``stationary`` atoms.
+
+    Uses Euclidean point-to-segment distance with absolute tolerance ``tol`` so
+    collinearity checks remain robust with floating-point coordinates. Both
+    endpoints are included, so landing on a stationary atom is also rejected.
+    """
+    left, right = sorted((start[0], end[0]))
+    bottom, top = sorted((start[1], end[1]))
+    for point in stationary:
+        x, y = point
+        if x < left - tol or x > right + tol or y < bottom - tol or y > top + tol:
+            continue
+        if _point_to_segment_distance(point, start, end) <= tol:
+            return False
+    return True
 
 
 def _stationary_positions(positions, moving):
+    """Return the set of coordinates occupied by atoms not in ``moving``."""
     moving_set = set(moving)
     return {position for q, position in enumerate(positions) if q not in moving_set}
 
@@ -434,7 +508,15 @@ class Router:
             )
 
     def process_rearrangement(self, aod_qubits: list):
-        """Plan a complete rearrangement before emitting any instructions."""
+        """Plan and emit a collision-free rearrangement for ``aod_qubits``.
+
+        Tries upfront joint planning (``_plan_rearrangement``) in directions
+        ``+1`` and ``-1``. If neither direction yields a valid joint batch,
+        multi-atom batches split recursively in half; a single blocked atom
+        falls back to a two-segment waypoint from ``_find_detour``. Once
+        ``(begin, end)`` is chosen, emits ``Activate``, optional initial
+        ``Park``, ``BigMove``, optional trailing ``Park``, and ``Deactivate``.
+        """
         for direction in (1, -1):
             plan = self._plan_rearrangement(aod_qubits, direction)
             if plan is not None:
@@ -476,7 +558,16 @@ class Router:
             self.write_deactivate_instruction(parking_end_qubits)
 
     def _plan_parking(self, aod_qubits, direction):
-        """Find clear horizontal paths for the columns that need parking."""
+        """Plan initial column-wise horizontal parking to clear AOD activation rows.
+
+        When an AOD column intersects a stationary atom on any active row, the
+        entire column shifts horizontally before the rest of the batch activates.
+        Per-column row bounds stop every atom before the nearest stationary
+        obstacle on its row, and the resulting parking batch is verified against
+        both accidental activation of stationary sites and ``_batch_move_is_clear``.
+        Returns the post-park coordinate mapping, or ``None`` if no clear shift
+        exists for ``direction``.
+        """
         aod_set = set(aod_qubits)
         all_aod_xs = sorted({self.current_mapping[q][0] for q in aod_qubits})
         activate_ys = {self.current_mapping[q][1] for q in aod_qubits}
@@ -523,6 +614,14 @@ class Router:
         return begin
 
     def _plan_rearrangement(self, aod_qubits, direction):
+        """Plan ``(begin, end)`` mappings for initial ``Park``, ``BigMove``, and trailing ``Park``.
+
+        Any atom whose straight-line path from ``begin[q]`` to
+        ``self.final_mapping[q]`` is blocked by a stationary atom is routed via
+        a one-step ``direction * parking_dist`` detour, followed by a trailing
+        ``Park`` onto ``self.final_mapping[q]``. Returns ``None`` if any
+        sub-batch fails ``_batch_move_is_clear``.
+        """
         begin = self._plan_parking(aod_qubits, direction)
         if begin is None:
             return None
@@ -556,7 +655,19 @@ class Router:
         return begin, end
 
     def _batch_move_is_clear(self, moving, starts, ends):
+        """Verify that a simultaneous move batch is collision-free and AOD-compatible.
+
+        Rejects duplicate or near-duplicate destinations (within
+        ``_PATH_COLLISION_TOL``), segments intersecting stationary atoms, and
+        pairs of moving atoms that violate ``compatible_2D``.
+        """
         if len(set(ends)) != len(ends):
+            return False
+        if any(
+            math.hypot(ends[a][0] - ends[b][0], ends[a][1] - ends[b][1])
+            <= _PATH_COLLISION_TOL
+            for a, b in combinations(moving, 2)
+        ):
             return False
         stationary = _stationary_positions(starts, moving)
         if any(not _path_is_clear(starts[q], ends[q], stationary) for q in moving):
@@ -565,12 +676,17 @@ class Router:
         return all(self.compatible_2D(a, b) for a, b in combinations(vectors, 2))
 
     def _find_detour(self, q):
-        """Find a waypoint for a single atom when nearby parking is blocked."""
+        """Find a collision-free two-segment waypoint for a single blocked atom.
+
+        Places candidate waypoints along a vertical line strictly to the right
+        of all current sites and ``target``. Each stationary atom can obstruct
+        at most one waypoint on the outbound segment and one on the return
+        segment, so testing ``2 * len(stationary) + 1`` spaced sites guarantees
+        a clear detour whenever ``target`` itself is unoccupied.
+        """
         start, target = self.current_mapping[q], self.final_mapping[q]
         stationary = _stationary_positions(self.current_mapping, (q,))
-        if target not in stationary:
-            # On a line beyond the occupied sites, each obstacle rules out at
-            # most one waypoint per segment. Try just enough sites to find a gap.
+        if _path_is_clear(target, target, stationary):
             rightmost = max(point[0] for point in self.current_mapping)
             x = max(target[0], rightmost) + self.PARKING_DIST
             for step in range(2 * len(stationary) + 1):
