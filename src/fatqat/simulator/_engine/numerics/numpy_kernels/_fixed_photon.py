@@ -132,22 +132,16 @@ def _unrank(
     rows = np.array(rows, dtype=np.int64)
     occupations = np.zeros((len(rows), num_columns), dtype=np.int64)
     remaining = np.full(len(rows), sector.photons, dtype=np.int64)
-    # Rows stay below the sector size, so `remaining * stride + row` orders
-    # rows by remaining photons first; one search then serves every r.
-    stride = sector.size + 1
-    r, x = np.tril_indices(sector.photons + 1, -1)
-    x += 1  # (r, x) for 1 <= x <= r, ordered by r then x
-    starts = np.searchsorted(r, np.arange(sector.photons + 1))
     for column in range(min(num_columns, num_modes - 1)):
         within = counts[num_modes - column]
-        # Occupations smaller at this column with value x, counted as in
-        # `_rank_span`; they grow with x, so the level is how many fit below.
-        below = within[r] - within[r - x]
-        found = np.searchsorted(r * stride + below, remaining * stride + rows, "right")
-        level = found - starts[remaining]
-        rows -= within[remaining] - within[remaining - level]
-        remaining -= level
-        occupations[:, column] = level
+        # Invert the rank offset within[r] - within[r - level]. The smallest
+        # remainder whose count reaches the threshold gives the largest level
+        # whose offset fits in the current row.
+        threshold = within[remaining] - rows
+        rest = np.searchsorted(within, threshold)
+        occupations[:, column] = remaining - rest
+        rows = within[rest] - threshold
+        remaining = rest
     if num_columns == num_modes and num_modes:
         occupations[:, -1] = remaining
     return occupations
