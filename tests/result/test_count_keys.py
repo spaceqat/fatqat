@@ -19,7 +19,7 @@ def test_reduce_to_counts_key_ordering_from_clbit_rows():
 
 def test_reduce_to_counts_agrees_with_decoded_static_case():
     via_indices = _decode_engine_indices_to_clbit_rows(
-        [1, 1, 0], measurements=[(0, 0)], system_dims=(2,), n_clbits=1
+        np.array([1, 1, 0]), measurements=[(0, 0)], system_dims=(2,), n_clbits=1
     )
     keys_from_indices, counts_from_indices = reduce_to_counts(via_indices)
     keys_from_clbits, counts_from_clbits = reduce_to_counts(
@@ -46,7 +46,7 @@ def test_decode_engine_indices_to_clbit_rows_binary_tuple_keys():
     # Two engine subsystems measured into clbits 0,1; flat index 0b10 means
     # engine subsystem 1 is 1 and engine subsystem 0 is 0.
     rows = _decode_engine_indices_to_clbit_rows(
-        [2, 2], measurements=[(0, 0), (1, 1)], system_dims=(2, 2), n_clbits=2
+        np.array([2, 2]), measurements=[(0, 0), (1, 1)], system_dims=(2, 2), n_clbits=2
     )
     assert np.array_equal(rows, np.array([[0, 1], [0, 1]], dtype=int))
 
@@ -54,7 +54,7 @@ def test_decode_engine_indices_to_clbit_rows_binary_tuple_keys():
 def test_decode_engine_indices_to_clbit_rows_qutrit_digit_decode():
     # One qutrit at engine subsystem 0; flat index 2 decodes to digit 2.
     rows = _decode_engine_indices_to_clbit_rows(
-        [2, 1, 0], measurements=[(0, 0)], system_dims=(3,), n_clbits=1
+        np.array([2, 1, 0]), measurements=[(0, 0)], system_dims=(3,), n_clbits=1
     )
     assert np.array_equal(rows, np.array([[2], [1], [0]], dtype=int))
 
@@ -79,14 +79,14 @@ def test_counts_dict_from_arrays_returns_python_ints():
 
 def test_decode_engine_indices_unwritten_clbit_stays_zero():
     rows = _decode_engine_indices_to_clbit_rows(
-        [1, 1], measurements=[(0, 0)], system_dims=(2,), n_clbits=2
+        np.array([1, 1]), measurements=[(0, 0)], system_dims=(2,), n_clbits=2
     )
     assert np.array_equal(rows, np.array([[1, 0], [1, 0]], dtype=int))
 
 
 def test_decode_engine_indices_last_write_wins():
     rows = _decode_engine_indices_to_clbit_rows(
-        [2], measurements=[(0, 0), (1, 0)], system_dims=(2, 2), n_clbits=2
+        np.array([2]), measurements=[(0, 0), (1, 0)], system_dims=(2, 2), n_clbits=2
     )
     assert np.array_equal(rows, np.array([[1, 0]], dtype=int))
 
