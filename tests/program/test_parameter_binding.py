@@ -128,7 +128,7 @@ def test_sweeps_a_parameter_among_the_values_of_a_broadcast():
         np.testing.assert_allclose(
             result.get_statevector(), expected.result().get_statevector(), atol=1e-12
         )
-    program.add(fq.broadcast(_Label, [0, 1]), qubits.all())
+    program.add(fq.broadcast(_Label, [theta, 1]), qubits.all())
     with pytest.raises(fq.errors.UnsupportedOperationError, match="run_sweep"):
         fq.simulator.Simulator("SV").run_sweep(program, {theta: [0.0]})
 

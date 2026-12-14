@@ -24,6 +24,7 @@ from ..estimator._planning import (
     _validate_observable_targets,
 )
 from .._parameter_binding import (
+    _discover_parameters,
     _normalize_parameter_batch,
     _raise_for_unbound_parameters,
 )
@@ -452,15 +453,16 @@ class Simulator:
         operations = program._instructions
         if parameter_values is None:
             _raise_for_unbound_parameters(operations)
-        # pylint: disable-next=fixme
-        # TODO: Support custom operations in run_sweep.
+        # A custom operation without parameters is shared by every row.
         elif any(
             not isinstance(step, Measurement)
             and isinstance(_element_operation(step.operation, 0), CustomOperation)
+            and _discover_parameters((step,))
             for step in operations
         ):
             raise UnsupportedOperationError(
-                "run_sweep does not support custom operations"
+                "run_sweep does not support a custom operation that holds a "
+                "parameter; give a parameterized gate a matrix rule instead"
             )
         plan = tuple(self._lower(operations, context))
         if parameter_values is not None:
@@ -642,6 +644,8 @@ class Simulator:
         validated before execution and stored as NumPy arrays, so a custom
         matrix rule may receive a row's value as a NumPy scalar. One explicit
         seed is reused for every row, so sampled row errors can be correlated.
+        A custom operation may appear in the program, but it cannot hold a
+        parameter.
         Batch validation errors raise directly. Failures while binding or
         executing any row follow ``run()``'s error-handling policy; no partial
         list is exposed.
