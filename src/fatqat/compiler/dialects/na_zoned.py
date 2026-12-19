@@ -72,7 +72,12 @@ class ZonedPlan:
 
 
 def verify_zoned_plan(plan: object) -> None:
-    """Validate a physical plan and replay its atom positions locally."""
+    """Validate a physical plan and replay its atom positions locally.
+
+    Checks schema types, declared registers, unique operation IDs, position
+    continuity across events, and that distinct atoms occupy distinct
+    coordinates in ``initial_placement`` and after every ``MoveEvent``.
+    """
 
     if type(plan) is not ZonedPlan:
         raise ValidationError("expected ZonedPlan")
@@ -124,6 +129,7 @@ def _verify_initial_placement(plan: ZonedPlan) -> dict[RegisterRef, Position]:
         raise ValidationError("initial placement must be a tuple")
 
     positions: dict[RegisterRef, Position] = {}
+    occupied: set[Position] = set()
     for entry in placement:
         if type(entry) is not tuple or len(entry) != 2:
             raise ValidationError(
@@ -135,6 +141,11 @@ def _verify_initial_placement(plan: ZonedPlan) -> dict[RegisterRef, Position]:
         if atom in positions:
             raise ValidationError("initial placement repeats an atom")
         _verify_position(position, "initial placement position")
+        if position in occupied:
+            raise ValidationError(
+                "initial placement assigns two atoms to the same position"
+            )
+        occupied.add(position)
         positions[atom] = position
 
     if set(positions) != set(plan.atoms):
@@ -209,6 +220,8 @@ def _verify_move(
             raise ValidationError("move start does not match the current position")
     for atom, end in zip(event.atoms, event.ends, strict=True):
         position_by_atom[atom] = end
+    if len(set(position_by_atom.values())) != len(position_by_atom):
+        raise ValidationError("move leaves two atoms at the same position")
 
 
 def _verify_gate_batch(
