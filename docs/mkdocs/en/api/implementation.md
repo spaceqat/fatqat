@@ -44,6 +44,42 @@ a rotation angle. `targets` gives one [`RegisterRef`][fatqat.RegisterRef] per
 operand, in program order. Read `target.register.dim` if the matrix depends on a
 target's dimension.
 
+## Define your own gate { #define-your-own-gate }
+
+Inherit from [`Operation`][fatqat.operations.Operation], declare the
+parameters as dataclass fields, and register a rule that returns the matrix:
+
+```python
+from dataclasses import dataclass
+
+import numpy as np
+import fatqat as fq
+import fatqat.operations as ops
+from fatqat.implementation import default_matrix_implementation_map
+from fatqat.simulator import Simulator
+
+@dataclass(frozen=True)
+class MyRX(ops.Operation):
+    name = "MyRX"
+    num_subsystems = 1
+    theta: float
+
+def my_rx(op):
+    c, s = np.cos(op.theta / 2), np.sin(op.theta / 2)
+    return np.array([[c, -1j * s], [-1j * s, c]])
+
+implementations = default_matrix_implementation_map()
+implementations.add(MyRX, my_rx)
+simulator = Simulator(implementation_map=implementations)
+
+theta = fq.Parameter("theta")
+program = fq.Program(1, 1)
+program.add(MyRX(theta), 0)
+program.measure(0, 0)
+results = simulator.run_sweep(program, {theta: [0.0, np.pi]}, shots=4).result()
+print([result.get_counts() for result in results])  # [{"0": 4}, {"1": 4}]
+```
+
 ## Local basis order
 
 Matrix factors follow the target tuple passed to

@@ -24,7 +24,8 @@ class Parameter:
     name remain distinct. Reuse one object when several operation arguments
     should share a value, then bind that object with
     `Program.assign_parameters` or a sweep API. Parameters nested inside
-    another container are not discovered for binding.
+    another container are not discovered for binding, except among the
+    values of a `fatqat.Broadcast`.
 
     Args:
         name: Non-empty display label. Bindings use the parameter object, not
@@ -63,8 +64,9 @@ class ParameterVector:
 
     The vector and its elements use identity-based equality. Repeated indexing
     returns the same element object. Integer indexing supports normal negative
-    indices, and iteration follows increasing index order; slices and other
-    index types are not accepted.
+    indices, a slice returns a list of elements, and iteration follows
+    increasing index order. Given to `fatqat.broadcast`, the vector stands for
+    its elements.
 
     Use `Program.assign_parameters` to bind a non-empty vector in index order
     when every element is used directly as an operation argument. To bind
@@ -118,22 +120,25 @@ class ParameterVector:
         """Iterate over parameter elements in index order."""
         return iter(self._parameters)
 
-    def __getitem__(self, index: int) -> Parameter:
-        """Return the parameter at an integer index.
+    def __getitem__(self, index: int | slice) -> Parameter | list[Parameter]:
+        """Return the parameter at an integer index, or a list for a slice.
 
-        Negative indices follow normal Python sequence rules.
+        Negative indices and slices follow normal Python sequence rules.
 
         Args:
-            index: Exact integer element index. Booleans and slices are not
+            index: Exact integer element index, or a slice. Booleans are not
                 accepted.
 
         Returns:
-            The stable `Parameter` object stored at that index.
+            The stable `Parameter` object stored at that index, or a list of
+            the selected `Parameter` objects for a slice.
 
         Raises:
-            TypeError: If ``index`` is not an exact integer.
+            TypeError: If ``index`` is neither an exact integer nor a slice.
             IndexError: If ``index`` is outside the vector.
         """
+        if isinstance(index, slice):
+            return list(self._parameters)[index]
         if type(index) is not int:
-            raise TypeError("parameter vector indices must be integers")
+            raise TypeError("parameter vector indices must be integers or slices")
         return self._parameters[index]

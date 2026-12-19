@@ -9,7 +9,10 @@ import pytest
 
 import fatqat as fq
 import fatqat.operations as ops
-from fatqat._parameter_binding import _raise_for_unbound_parameters
+from fatqat._parameter_binding import (
+    _discover_parameters,
+    _raise_for_unbound_parameters,
+)
 from fatqat.operations import Operation
 
 
@@ -53,6 +56,81 @@ def test_binds_complete_vector_and_mixed_individual_parameter():
         0.2,
         0.3,
     ]
+
+
+def test_binds_parameters_among_the_values_of_a_broadcast():
+    angles = fq.ParameterVector("angles", 3)
+    bias = fq.Parameter("bias")
+    atoms = fq.QuantumRegister(4, name="atoms")
+    program = fq.Program([atoms])
+    program.add(fq.broadcast(ops.RY, [angles[0], 0.5, bias]), atoms[[0, 1, 2]])
+    program.add(fq.broadcast(ops.RX, angles[1:]), atoms[[2, 3]])
+    program.add(fq.broadcast(ops.U, angles, phi=bias, lam=0.0), atoms[[3, 2, 1]])
+
+    with pytest.raises(
+        fq.errors.BackendValidationError,
+        match=r"unbound parameters: angles\[0\], bias, angles\[1\], angles\[2\]$",
+    ):
+        _raise_for_unbound_parameters(program._instructions)
+    bound = program.assign_parameters({bias: 0.3, angles: [0.1, 0.2, 0.4]})
+
+    assert [element.operation for element in _elements(bound)] == [
+        ops.RY(0.1),
+        ops.RY(0.5),
+        ops.RY(0.3),
+        ops.RX(0.2),
+        ops.RX(0.4),
+        ops.U(0.1, 0.3, 0.0),
+        ops.U(0.2, 0.3, 0.0),
+        ops.U(0.4, 0.3, 0.0),
+    ]
+
+
+def _elements(program):
+    return [element for step in program._instructions for element in step.elements()]
+
+
+@dataclass(frozen=True)
+class _Label(ops.CustomOperation):
+    name = "Label"
+    value: object
+
+
+def test_a_broadcast_holds_parameters_only_at_its_top_level():
+    theta = fq.Parameter("theta")
+    qubits = fq.QuantumRegister(2)
+    program = fq.Program([qubits])
+    program.add(fq.broadcast(_Label, [(theta,), theta]), qubits.all())
+
+    assert _discover_parameters(program._instructions) == (theta,)
+    bound = program.assign_parameters({theta: 0.1})
+    assert [element.operation.value for element in _elements(bound)] == [(theta,), 0.1]
+
+
+def test_sweeps_a_parameter_among_the_values_of_a_broadcast():
+    theta = fq.Parameter("theta")
+    qubits = fq.QuantumRegister(2)
+    program = fq.Program([qubits])
+    program.add(fq.broadcast(ops.RX, [theta, np.pi]), qubits.all())
+    config = {"counts": False, "final_state": True}
+
+    results = (
+        fq.simulator.Simulator("SV")
+        .run_sweep(program, {theta: [0.0, np.pi]}, shots=0, result_config=config)
+        .result()
+    )
+
+    for value, result in zip((0.0, np.pi), results):
+        loop = fq.Program([qubits])
+        loop.add(ops.RX(value), qubits[0])
+        loop.add(ops.RX(np.pi), qubits[1])
+        expected = fq.simulator.Simulator("SV").run(loop, result_config=config)
+        np.testing.assert_allclose(
+            result.get_statevector(), expected.result().get_statevector(), atol=1e-12
+        )
+    program.add(fq.broadcast(_Label, [theta, 1]), qubits.all())
+    with pytest.raises(fq.errors.UnsupportedOperationError, match="run_sweep"):
+        fq.simulator.Simulator("SV").run_sweep(program, {theta: [0.0]})
 
 
 def test_partial_binding_leaves_other_parameters_intact():

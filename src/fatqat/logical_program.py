@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import ClassVar, Mapping, cast
 
 from . import operations as ops
+from ._broadcast import _element_operation
 from ._serialization import _add_program_type
 from .operations import Operation
 from .parameters import Parameter, ParameterVector
@@ -150,18 +151,18 @@ class LogicalProgram(Program):
         still be unsupported by a particular compilation target.
 
         Args:
-            op: A built-in logical gate, including qudit gates, or a reset
-                or barrier. Device operations and custom operations are
-                rejected.
+            op: A built-in logical gate, including qudit gates, a reset or
+                barrier, or a `fatqat.Broadcast` of a logical gate. Device
+                operations and custom operations are rejected.
             targets: One operand, or a tuple or list in operand order.
 
                 - ``int``: Zero-based index when there is exactly one
                   quantum register.
                 - `RegisterRef`: A slot from a quantum register in this program.
-                - `RegisterView`: A selection for a gate that supports views.
-                  Provide one compatible view per operand, all of the same
-                  selection kind and length. Do not mix views and scalar
-                  targets, or overlap views from the same register.
+                - `RegisterView`: A selection of several slots.
+                  Provide one view per operand, all of the same length. Do
+                  not mix views and scalar targets, or select a slot in more
+                  than one view.
 
             condition: ``None`` (default), one ``(classical_slot, value)`` pair,
                 or a non-empty tuple or list of pairs that must all match.
@@ -180,8 +181,12 @@ class LogicalProgram(Program):
             TypeError: If an argument has an unsupported type.
             IndexError: If an integer operand is outside its register.
         """
-        if isinstance(op, Operation) and type(op) not in _LOGICAL_OPERATION_TYPES:
-            raise ValueError(f"{op.name} is not a logical operation")
+        operation = _element_operation(op, 0)
+        if (
+            isinstance(operation, Operation)
+            and type(operation) not in _LOGICAL_OPERATION_TYPES
+        ):
+            raise ValueError(f"{operation.name} is not a logical operation")
         super().add(op, targets, condition=condition)
 
     def _new_copy(self) -> LogicalProgram:

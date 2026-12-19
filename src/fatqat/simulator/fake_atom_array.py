@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from .. import operations as ops
 from .._backends.backend_utils import _canonicalize_method
+from .._backends.view_normalization import _break_grouped_operations
 from ..errors import BackendValidationError, UnsupportedOperationError
 from ..implementation.registry import _add_default_channel_rules
 from ..implementation import (
@@ -214,7 +215,7 @@ class AtomArraySimulator(Simulator):
         connectivity = _AtomConnectivity()
         plan: list[ResolvedStep] = []
         segment: list[ProgramInstruction] = []
-        for step in operations:
+        for step in _break_grouped_operations(operations):
             if isinstance(step, _AppliedOperation) and isinstance(
                 step.operation, (type(ops.Pair), type(ops.Unpair))
             ):

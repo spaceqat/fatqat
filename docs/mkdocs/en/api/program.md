@@ -26,7 +26,7 @@ when selecting measurement outputs or the classical slots a condition reads.
 | --- | --- | --- |
 | Integer | `add()`, `measure()`, `measure_all(outputs=...)`, conditions | Use a zero-based index when the program has exactly one register of the required kind. |
 | [`RegisterRef`][fatqat.RegisterRef] | `add()`, `measure()`, `measure_all(outputs=...)`, conditions | Use `q[0]` or `c[0]` to select a slot from a specific register. Required when there is more than one register of that kind. |
-| [`RegisterView`](registers.md#fatqat.RegisterView) | `add()` with gates that support views, or `Put` | A single-target gate acts on each selected slot. A multi-target gate uses one slot from each view at each position. `Put` takes one view as its complete target collection. |
+| [`RegisterView`](registers.md#fatqat.RegisterView) | `add()`, `measure()` | A single-target gate acts on each selected slot. A multi-target gate uses one slot from each view at each position. An operation with a variable number of targets, such as `Reset`, takes one view as its complete target collection. `measure()` writes each selected slot to the output at the same position. |
 
 For a controlled gate, list controls before targets. For a
 [`PulseOperation`][fatqat.operations.PulseOperation], omit `targets`: the pulse
@@ -67,6 +67,19 @@ channels specify the physical resources directly.
       heading_level: 4
       inherited_members: true
       show_bases: true
+      merge_init_into_class: false
+      filters:
+        - "!^_"
+
+### Values per element
+
+::: fatqat.broadcast
+    options:
+      heading_level: 4
+
+::: fatqat.Broadcast
+    options:
+      heading_level: 4
       merge_init_into_class: false
       filters:
         - "!^_"

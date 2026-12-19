@@ -23,7 +23,7 @@ from ...noise.lindblad import (
     transition_relaxation_lindblad_rule,
 )
 from ...operations import Barrier, Measurement, PulseOperation, Reset
-from ...program import Program, _AppliedOperation
+from ...program import Program, _AppliedOperation, _AppliedOperationArray
 from .._core.backend import _PulseBackend
 from .._core.config import _EmulatorConfig
 from .._core.lindblad import _lindblad_noise_rejection_reasons
@@ -146,7 +146,7 @@ class Atom2LevelEmulator(_PulseBackend):
             if isinstance(instruction, Measurement):
                 measurement_suffix = True
                 continue
-            if not isinstance(instruction, _AppliedOperation):
+            if not isinstance(instruction, (_AppliedOperation, _AppliedOperationArray)):
                 raise BackendValidationError(
                     "two-level atom program contains an unknown source instruction"
                 )

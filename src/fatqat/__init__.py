@@ -12,6 +12,7 @@ from . import noise
 from . import operations
 from . import simulator
 from . import visualization
+from ._broadcast import Broadcast, broadcast
 from .backend import Backend
 from .estimator import Estimator
 from .execution import ExecutableProgram
@@ -65,6 +66,8 @@ __all__ = [
     "NoiseModel",
     "Observable",
     "Program",
+    "Broadcast",
+    "broadcast",
     "Measurement",
     "Parameter",
     "ParameterVector",

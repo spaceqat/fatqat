@@ -14,8 +14,8 @@ them.
 | Value | Targets | Effect | Conditions | Attached noise |
 | --- | --- | --- | --- | --- |
 | [`Put`][fatqat.operations.Put] | One or more scalars, or one [`RegisterView`](../registers.md#fatqat.RegisterView) | Loads `\|0>` into each empty site; leaves occupied sites unchanged. | Allowed. | [`Loss`][fatqat.noise.Loss] only, after each enabled `Put` operation. |
-| [`Pair`][fatqat.operations.Pair] | Exactly two scalars | Adds their undirected connectivity edge; repeated pairing is a no-op. | Rejected. | [`Loss`][fatqat.noise.Loss] or a supported finite channel. |
-| [`Unpair`][fatqat.operations.Unpair] | Exactly two scalars | Removes their edge; removing an absent edge is a no-op. | Rejected. | [`Loss`][fatqat.noise.Loss] or a supported finite channel. |
+| [`Pair`][fatqat.operations.Pair] | Two scalars, or two views of equal length | Adds their undirected connectivity edge; repeated pairing is a no-op. | Rejected. | [`Loss`][fatqat.noise.Loss] or a supported finite channel. |
+| [`Unpair`][fatqat.operations.Unpair] | Two scalars, or two views of equal length | Removes their edge; removing an absent edge is a no-op. | Rejected. | [`Loss`][fatqat.noise.Loss] or a supported finite channel. |
 
 Sites start empty by default. An empty site does not bypass gate or pairing
 checks: an unsupported gate or unpaired `CZ` still fails validation.

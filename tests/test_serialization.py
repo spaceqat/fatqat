@@ -65,6 +65,7 @@ def test_round_trip_preserves_registers_operations_and_metadata():
     program.add(ops.H, grid.all())
     program.add(ops.CX, (grid.row(0), grid.row(1)))
     program.add(ops.X, (grid.block((0, 1), (1, 3)),))
+    program.add(ops.CZ, (grid[[5, 3, 4]], grid.row(0)))
     program.add(ops.Barrier, (grid[0], grid[1]))
     program.add(ops.SubspaceRX(0.3, (0, 2)), qutrit[0])
     program.add(ops.BeamSplitter(0.4, 0.1), (modes[0], modes[1]))
@@ -151,6 +152,38 @@ def test_supplied_parameters_bind_the_loaded_program():
         ops.RY(0.2),
         ops.RZ(0.3),
     ]
+
+
+@dataclass(frozen=True)
+class _ValueOperation(ops.CustomOperation):
+    name = "TestValue"
+    value: object
+    label: str
+
+
+def test_broadcast_round_trips_with_values_per_element():
+    angles = fq.ParameterVector("angles", 2)
+    atoms = fq.QuantumRegister(4, name="atoms")
+    program = fq.Program([atoms])
+    program.add(fq.broadcast(ops.RY, [0.1, angles[0], 0.3]), atoms[0:3])
+    program.add(fq.broadcast(ops.CPhase, angles), (atoms[[0, 1]], atoms[[3, 2]]))
+    program.add(fq.broadcast(ops.U, np.array([0.1, 0.2]), angles[1], 0.0), atoms[1:3])
+    positions = [(0.0, 167.5), (14.0, 167.5)]
+    program.add(fq.broadcast(_ValueOperation, positions, label="E1"), atoms[[0, 2]])
+    program.add(fq.broadcast(_ValueOperation, (0.0, 1.0), ["E1", "E2"]), atoms[[1, 3]])
+
+    loaded = _round_trip(program, parameters=[angles])
+
+    def elements(program):
+        return [
+            (element.operation, [target.index for target in element.targets])
+            for step in program._instructions
+            for element in step.elements()
+        ]
+
+    assert elements(loaded) == elements(program)
+    assert [len(item.operation) for item in loaded.instructions] == [3, 2, 2, 2, 2]
+    assert loaded.instructions[2].operation.element(1) == ops.U(0.2, angles[1], 0.0)
 
 
 def test_supplied_parameter_must_match_one_stored_parameter():

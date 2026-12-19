@@ -24,6 +24,7 @@ from ..estimator._planning import (
     _validate_observable_targets,
 )
 from .._parameter_binding import (
+    _discover_parameters,
     _normalize_parameter_batch,
     _raise_for_unbound_parameters,
 )
@@ -75,6 +76,7 @@ from ._execution_contract import (
     _SimulatorResultConfig,
 )
 from .._backends.view_normalization import ProgramInstruction, _break_grouped_operations
+from .._broadcast import _element_operation
 from .._backends.steps import (
     ApplyChannelStep,
     ApplyMatrixStep,
@@ -448,18 +450,19 @@ class Simulator:
                 ),
                 classical_allocation=_ClassicalAllocation.from_program(program),
             )
-        operations = _break_grouped_operations(program._instructions)
+        operations = program._instructions
         if parameter_values is None:
-            _raise_for_unbound_parameters(program._instructions)
-        # pylint: disable-next=fixme
-        # TODO: Support custom operations in run_sweep.
+            _raise_for_unbound_parameters(operations)
+        # A custom operation without parameters is shared by every row.
         elif any(
-            isinstance(step, _AppliedOperation)
-            and isinstance(step.operation, CustomOperation)
+            not isinstance(step, Measurement)
+            and isinstance(_element_operation(step.operation, 0), CustomOperation)
+            and _discover_parameters((step,))
             for step in operations
         ):
             raise UnsupportedOperationError(
-                "run_sweep does not support custom operations"
+                "run_sweep does not support a custom operation that holds a "
+                "parameter; give a parameterized gate a matrix rule instead"
             )
         plan = tuple(self._lower(operations, context))
         if parameter_values is not None:
@@ -641,6 +644,8 @@ class Simulator:
         validated before execution and stored as NumPy arrays, so a custom
         matrix rule may receive a row's value as a NumPy scalar. One explicit
         seed is reused for every row, so sampled row errors can be correlated.
+        A custom operation may appear in the program, but it cannot hold a
+        parameter.
         Batch validation errors raise directly. Failures while binding or
         executing any row follow ``run()``'s error-handling policy; no partial
         list is exposed.
@@ -1540,18 +1545,20 @@ class Simulator:
         or result defaults. Plan facts are derived from the finished plan by
         `_lower_program`, so they cannot drift from what will execute.
 
-        The caller supplies a scalar-only instruction stream and the run's
-        private lowering context. `context.resource_layout` is used for
+        The caller supplies the program's instructions as written and the
+        run's private lowering context. `context.resource_layout` is used for
         `MatrixImplementationMap` lookup (`device_operands`) and for
         `NoiseModel._noise_for_occurrence()` physical-selector matching (against the
         occurrence's program target refs); `context.engine_allocation` is
         used for every execution index/dimension - `ApplyMatrixStep`/
-        `MeasurementStep`/`ResetStep` targets and conditions. Grouped
-        frontend operations are expanded before this method is called.
+        `MeasurementStep`/`ResetStep` targets and conditions. This method
+        first breaks each operation on views into one operation per element;
+        a subclass that overrides it receives those operations whole.
 
         A gate whose fields hold `Parameter`s lowers to an
         `ApplyParametricMatrixStep`; only sweeps lower such programs.
         """
+        operations = _break_grouped_operations(operations)
         resource_layout = context.resource_layout
         engine_allocation = context.engine_allocation
         classical_allocation = context.classical_allocation

@@ -19,9 +19,9 @@ class ResetGate(Operation):
     For an entangled target, a statevector run samples one reset branch, while
     a density-matrix run represents the resulting mixture directly.
 
-    Reset accepts one or more distinct scalar targets of any local dimension.
-    ``Program.add`` rejects
-    `fatqat.RegisterView` and an empty target tuple.
+    Reset accepts one or more distinct scalar targets of any local dimension,
+    or a single `fatqat.RegisterView` that gives them. ``Program.add``
+    rejects an empty target tuple.
 
     Examples:
         >>> import fatqat as fq

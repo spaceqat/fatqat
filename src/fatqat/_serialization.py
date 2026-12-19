@@ -6,9 +6,10 @@ a loader can always recognize a document and decide whether it can read it.
 
 Inside a document, a JSON object with a ``"$"`` key is a typed value; any
 other object is a dictionary with string keys. ``"$"`` holds either a value
-tag (``float``, ``complex``, ``ndarray``, ``parameter``) or a type: a short
-name for a built-in operation or pulse value, or ``module:Class`` for any
-other dataclass. The remaining keys of a typed object are its fields.
+tag (``float``, ``complex``, ``ndarray``, ``parameter``, ``broadcast``) or a
+type: a short name for a built-in operation or pulse value, or
+``module:Class`` for any other dataclass. The remaining keys of a typed
+object are its fields.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from . import operations as ops
+from ._broadcast import Broadcast, _per_element
 from ._pulse_values import PulseControl
 from ._waveforms import SampledWaveform
 from .operations import Measurement, Operation
@@ -35,6 +37,7 @@ from .registers import (
     ColumnSelector,
     CountRegister,
     GridRegister,
+    IndexSelector,
     ModeRegister,
     QuantumRegister,
     Register,
@@ -153,25 +156,17 @@ class _Writer:
         if isinstance(value, Parameter):
             index = self.parameters.setdefault(value, len(self.parameters))
             return {_TAG: "parameter", "id": index}
+        if isinstance(value, Broadcast):
+            return {
+                _TAG: "broadcast",
+                "type": _type_name(value.operation_type, path),
+                "common": self.value(value._common, path),
+                "per_element": self.value(value._per_element, path),
+            }
         return self.object(value, path)
 
     def object(self, value: Any, path: str) -> dict[str, Any]:
-        cls = type(value)
-        name = _BUILTIN_NAMES.get(cls)
-        if name is None:
-            if not is_dataclass(value):
-                raise TypeError(
-                    f"{path}: {cls.__module__}.{cls.__qualname__} cannot be "
-                    "saved; only dataclass operations and values can be saved"
-                )
-            if "<locals>" in cls.__qualname__:
-                raise TypeError(
-                    f"{path}: {cls.__qualname__} is defined inside a function "
-                    "and could not be found when loading; define it at module "
-                    "level"
-                )
-            name = f"{cls.__module__}:{cls.__qualname__}"
-        encoded = {_TAG: name}
+        encoded = {_TAG: _type_name(type(value), path)}
         for field_info in fields(value):
             encoded[field_info.name] = self.value(
                 getattr(value, field_info.name), f"{path}.{field_info.name}"
@@ -209,6 +204,25 @@ class _Writer:
         return data
 
 
+def _type_name(cls: type, path: str) -> str:
+    """Return the stored name of a class, checking that it can be loaded."""
+    name = _BUILTIN_NAMES.get(cls)
+    if name is not None:
+        return name
+    if not is_dataclass(cls):
+        raise TypeError(
+            f"{path}: {cls.__module__}.{cls.__qualname__} cannot be "
+            "saved; only dataclass operations and values can be saved"
+        )
+    if "<locals>" in cls.__qualname__:
+        raise TypeError(
+            f"{path}: {cls.__qualname__} is defined inside a function "
+            "and could not be found when loading; define it at module "
+            "level"
+        )
+    return f"{cls.__module__}:{cls.__qualname__}"
+
+
 def _encode_float(number: float) -> float | dict[str, str]:
     if math.isfinite(number):
         return number
@@ -228,6 +242,8 @@ def _encode_selector(selector: Any) -> dict[str, Any]:
             "rows": list(selector.rows),
             "cols": list(selector.cols),
         }
+    if isinstance(selector, IndexSelector):
+        return {"kind": "indices", "indices": selector.selected.tolist()}
     raise TypeError(f"unknown register selector {selector!r}")  # pragma: no cover
 
 
@@ -269,7 +285,7 @@ def _to_dict(program: Program) -> dict[str, Any]:
             continue
         entry: dict[str, Any] = {
             "kind": "apply",
-            "operation": writer.object(
+            "operation": writer.value(
                 instruction.operation, f"instructions[{index}].operation"
             ),
             "targets": [writer.target(target) for target in instruction.targets],
@@ -334,6 +350,16 @@ class _Reader:
             )
         if tag == "parameter":
             return self.parameters[_index(data["id"], len(self.parameters), path)]
+        if tag == "broadcast":
+            cls = _BUILTIN_BY_NAME.get(data["type"]) or _resolve_class(
+                data["type"], path
+            )
+            per_element = self.value(data["per_element"], path)
+            return Broadcast(
+                cls,
+                self.value(data["common"], path),
+                {name: _per_element(values) for name, values in per_element.items()},
+            )
         return self.object(data, path)
 
     def object(self, data: Mapping[str, Any], path: str) -> Any:
@@ -372,6 +398,8 @@ class _Reader:
         kind = selector["kind"]
         if kind == "all":
             return owner.all()
+        if kind == "indices":
+            return owner[list(selector["indices"])]
         if not isinstance(owner, GridRegister):
             raise ValueError(f"{path}: a {kind!r} view needs a GridRegister")
         if kind == "row":
@@ -573,7 +601,7 @@ def _load_instruction(
     if kind != "apply":
         raise ValueError(f"{path}: unknown instruction kind {kind!r}")
     operation = reader.value(item["operation"], f"{path}.operation")
-    if not isinstance(operation, Operation):
+    if not isinstance(operation, (Operation, Broadcast)):
         raise ValueError(f"{path}.operation: loaded value is not an Operation")
     targets = tuple(reader.target(target, path) for target in item["targets"])
     condition = item.get("condition")

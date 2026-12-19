@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from ._broadcast import _element_operation
 from .operations import Barrier, Measurement, Pair, Put, Unpair
-from .registers import RegisterRef, RegisterView, _view_members
+from .registers import RegisterRef
 
 if TYPE_CHECKING:
     from .program import Program
@@ -174,36 +175,10 @@ def _is_hardware_instruction(step: Any) -> bool:
     """Return whether an instruction belongs to a backend-specific timeline."""
     if isinstance(step, Measurement):
         return False
-    operation = step.operation
+    operation = _element_operation(step.operation, 0)
     return isinstance(operation, (type(Put), type(Pair), type(Unpair))) or bool(
         getattr(operation, "_is_direct_control", False)
     )
-
-
-def _expanded_targets(targets: Iterable[Any]) -> tuple[RegisterRef, ...]:
-    """Flatten grouped targets into the scalar refs they touch."""
-    values = tuple(targets)
-    if not any(isinstance(target, RegisterView) for target in values):
-        return tuple(values)
-
-    groups = tuple(
-        _view_members(target) if isinstance(target, RegisterView) else (target,)
-        for target in values
-    )
-    if len(groups) == 1:
-        occurrences = ((member,) for member in groups[0])
-    else:
-        occurrences = zip(*groups, strict=True)
-
-    flattened: list[RegisterRef] = []
-    seen: set[tuple[int, int]] = set()
-    for occurrence in occurrences:
-        for ref in occurrence:
-            key = _ref_key(ref)
-            if key not in seen:
-                flattened.append(ref)
-                seen.add(key)
-    return tuple(flattened)
 
 
 def _node_info(
@@ -225,8 +200,9 @@ def _node_info(
             tuple(step.outputs),
         )
 
-    operation = step.operation
-    targets = _expanded_targets(step.targets)
+    elements = step.elements()
+    operation = elements[0].operation
+    targets = tuple(ref for element in elements for ref in element.targets)
     is_pair = isinstance(operation, type(Pair))
     is_unpair = isinstance(operation, type(Unpair))
     is_barrier = isinstance(operation, type(Barrier))
@@ -354,19 +330,11 @@ def _build_instruction_dag(program: Program) -> _InstructionDAG:
 def _interaction_pairs(step: Any) -> tuple[tuple[RegisterRef, RegisterRef], ...]:
     """Return every logical pair occurrence in one exact two-target operation."""
     operation = getattr(step, "operation", None)
-    if operation is None or operation.num_subsystems != 2:
+    if operation is None or _element_operation(operation, 0).num_subsystems != 2:
         return ()
-    raw_targets = tuple(step.targets)
-    if not any(isinstance(target, RegisterView) for target in raw_targets):
-        return ((raw_targets[0], raw_targets[1]),)
-
-    groups = tuple(
-        _view_members(target) if isinstance(target, RegisterView) else (target,)
-        for target in raw_targets
+    return tuple(
+        (element.targets[0], element.targets[1]) for element in step.elements()
     )
-    if len(groups) != 2:
-        return ()
-    return tuple(zip(*groups, strict=True))
 
 
 def _build_interaction_frequency_graph(program: Program) -> _InteractionFrequencyGraph:

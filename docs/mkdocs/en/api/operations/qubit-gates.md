@@ -62,7 +62,7 @@ All angles are in radians and are not normalized. Every angle field accepts a
 | [`U1`][fatqat.operations.U1] `(lam)` | One scalar or one view | Equivalent to `Phase(lam)`. |
 | [`U2`][fatqat.operations.U2] `(phi, lam)` | One scalar or one view | Equivalent to `U(pi/2, phi, lam)`. |
 | [`U3`][fatqat.operations.U3] `(theta, phi, lam)` | One scalar or one view | Same matrix as `U(theta, phi, lam)`; retained for Qiskit compatibility. |
-| [`CPhase`][fatqat.operations.CPhase] `(theta)` | `(control, target)` scalars or compatible views | Multiplies $\lvert 11\rangle$ by $e^{i\theta}$. |
+| [`CPhase`][fatqat.operations.CPhase] `(theta)` | `(control, target)` scalars or views of equal length | Multiplies $\lvert 11\rangle$ by $e^{i\theta}$. |
 
 ## API reference
 

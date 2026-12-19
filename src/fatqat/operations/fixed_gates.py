@@ -38,7 +38,6 @@ class HGate(Operation):
 
     name: ClassVar[str] = "H"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -50,7 +49,6 @@ class IGate(Operation):
 
     name: ClassVar[str] = "I"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -62,7 +60,6 @@ class SGate(Operation):
 
     name: ClassVar[str] = "S"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -74,7 +71,6 @@ class SdgGate(Operation):
 
     name: ClassVar[str] = "Sdg"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -86,7 +82,6 @@ class SXGate(Operation):
 
     name: ClassVar[str] = "SX"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -98,7 +93,6 @@ class TGate(Operation):
 
     name: ClassVar[str] = "T"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -110,7 +104,6 @@ class TdgGate(Operation):
 
     name: ClassVar[str] = "Tdg"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -122,7 +115,6 @@ class XGate(Operation):
 
     name: ClassVar[str] = "X"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -134,7 +126,6 @@ class YGate(Operation):
 
     name: ClassVar[str] = "Y"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -146,7 +137,6 @@ class ZGate(Operation):
 
     name: ClassVar[str] = "Z"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
 
 # ---------------------------------------------------------------------------
@@ -163,7 +153,6 @@ class CXGate(Operation):
 
     name: ClassVar[str] = "CX"
     num_subsystems: ClassVar[int] = 2
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -175,7 +164,6 @@ class CZGate(Operation):
 
     name: ClassVar[str] = "CZ"
     num_subsystems: ClassVar[int] = 2
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -187,7 +175,6 @@ class SwapGate(Operation):
 
     name: ClassVar[str] = "Swap"
     num_subsystems: ClassVar[int] = 2
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -199,7 +186,6 @@ class CYGate(Operation):
 
     name: ClassVar[str] = "CY"
     num_subsystems: ClassVar[int] = 2
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -211,7 +197,6 @@ class CSGate(Operation):
 
     name: ClassVar[str] = "CS"
     num_subsystems: ClassVar[int] = 2
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -223,7 +208,6 @@ class iSwapGate(Operation):
 
     name: ClassVar[str] = "iSwap"
     num_subsystems: ClassVar[int] = 2
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -235,7 +219,6 @@ class CCXGate(Operation):
 
     name: ClassVar[str] = "CCX"
     num_subsystems: ClassVar[int] = 3
-    _accepts_views: ClassVar[bool] = True
 
 
 @dataclass(frozen=True)
@@ -247,7 +230,6 @@ class CSwapGate(Operation):
 
     name: ClassVar[str] = "CSwap"
     num_subsystems: ClassVar[int] = 3
-    _accepts_views: ClassVar[bool] = True
 
 
 # ---------------------------------------------------------------------------

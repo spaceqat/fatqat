@@ -1,5 +1,6 @@
 """Tests register construction, indexing, metadata copying, and immutability."""
 
+import numpy as np
 import pytest
 
 from fatqat.registers import (
@@ -410,6 +411,99 @@ def test_register_len_matches_size_and_iteration():
     reg = QuantumRegister(3, name="q")
     assert len(reg) == 3
     assert [ref.index for ref in reg] == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    ("index", "expected"),
+    [
+        (slice(2, 6, 2), [2, 4]),
+        (slice(None, None, -2), [5, 3, 1]),
+        (slice(-2, None), [4, 5]),
+        ([4, 0, 2], [4, 0, 2]),
+        ([3], [3]),
+        (range(1, 4), [1, 2, 3]),
+        ([True, False, True, False, False, True], [0, 2, 5]),
+        (np.array([5, 1]), [5, 1]),
+        ([np.int64(5), 1], [5, 1]),
+        (np.array([False, True, False, False, True, False]), [1, 4]),
+    ],
+)
+@pytest.mark.parametrize("register_type", [QuantumRegister, ClassicalRegister])
+def test_register_selection_returns_view_in_order(register_type, index, expected):
+    register = register_type(6, name="r")
+    view = register[index]
+    assert isinstance(view, RegisterView)
+    assert view.register is register
+    assert len(view) == len(expected)
+    assert list(view) == [register[i] for i in expected]
+
+
+def test_grid_register_selection_uses_flat_indices():
+    qubits = GridRegister(2, 3)
+    assert list(qubits[[4, 1]]) == [qubits[4], qubits[1]]
+
+
+def test_view_length_and_iteration_cover_every_selection_kind():
+    qubits = GridRegister(2, 3)
+    assert list(qubits.all()) == [qubits[i] for i in range(6)]
+    assert list(qubits.column(1)) == [qubits[1], qubits[4]]
+    assert len(qubits.block((0, 2), (1, 3))) == 4
+
+
+def test_selections_compare_by_register_and_ordered_indices():
+    qubits = QuantumRegister(4)
+    assert qubits[0:4:2] == qubits[[0, 2]]
+    assert hash(qubits[0:4:2]) == hash(qubits[[0, 2]])
+    assert qubits[[0, 2]] != qubits[[2, 0]]
+    assert qubits[[0, 2]] != QuantumRegister(4)[[0, 2]]
+    assert qubits[[3]] != qubits[3]
+    mask = [True, False, True, False]
+    assert qubits[np.array([0, 2])] == qubits[mask] == qubits[range(0, 4, 2)]
+    assert hash(qubits[np.array([0, 2])]) == hash(qubits[mask])
+    assert {qubits[[0, 2]]: "even"}[qubits[0:4:2]] == "even"
+
+
+def test_views_from_helpers_compare_by_their_members_like_any_view():
+    grid = GridRegister(2, 3, name="grid")
+    assert grid.all() == grid[0:6]
+    assert grid.row(1) == grid[[3, 4, 5]] == grid.block((1, 2), (0, 3))
+    assert grid.column(2) == grid[2::3]
+    assert hash(grid.row(1)) == hash(grid[[3, 4, 5]])
+    assert grid.row(1) != grid[[5, 4, 3]]
+    assert {grid.all(): "all"}[grid[range(6)]] == "all"
+
+
+def test_selection_does_not_follow_later_changes_to_the_index_array():
+    qubits = QuantumRegister(4)
+    indices = np.array([0, 2])
+    view = qubits[indices]
+    indices[0] = 3
+    assert list(view) == [qubits[0], qubits[2]]
+
+
+@pytest.mark.parametrize(
+    ("index", "error", "match"),
+    [
+        ((0, 2), TypeError, "tuple"),
+        ({0, 2}, TypeError, "must be int"),
+        ([0, 2.0], TypeError, "must be int"),
+        ([True, 1], TypeError, "mix booleans and integers"),
+        ([np.bool_(True), np.int64(1)], TypeError, "mix booleans and integers"),
+        (np.array([0.0, 1.0]), TypeError, "integers or booleans"),
+        ([0, 4], IndexError, "out of range"),
+        ([-1], IndexError, "negative indexing"),
+        ([1, 0, 1], ValueError, "more than once"),
+        ([], ValueError, "at least one"),
+        (slice(3, 1), ValueError, "at least one"),
+        ([False, False, False, False], ValueError, "at least one"),
+        ([True, False], ValueError, "one entry per slot"),
+        (np.array([[0, 1]]), ValueError, "one-dimensional"),
+    ],
+)
+def test_quantum_register_rejects_invalid_selection(index, error, match):
+    qubits = QuantumRegister(4)
+    with pytest.raises(error, match=match):
+        qubits[index]
 
 
 def test_register_out_of_range_message_names_size():
