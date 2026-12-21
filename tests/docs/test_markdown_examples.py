@@ -1,6 +1,7 @@
 """Execute the code examples in the Markdown user guides.
 
-Each guide page under ``docs/mkdocs/en/guide`` becomes one test. The test runs
+Each guide page under ``docs/mkdocs/en/guide``, and each Markdown file of the
+agent skills under ``skills``, becomes one test. The test runs
 the page's fenced code blocks from top to bottom in a single namespace, the way
 a reader working through the page would:
 
@@ -30,6 +31,8 @@ import pytest
 
 MKDOCS = Path(__file__).parents[2] / "docs" / "mkdocs"
 GUIDES = MKDOCS / "en" / "guide"
+# Agent skills for FatQat users carry examples too; run them the same way.
+SKILLS = Path(__file__).parents[2] / "skills"
 # A fenced pycon or python block. A block may be indented, for example inside an
 # admonition or a content tab; its closing fence uses the same indentation.
 CODE_BLOCK = re.compile(
@@ -88,10 +91,20 @@ def _code_blocks(page: Path) -> list[tuple[int, str, str, str | None]]:
 
 
 # Pages without any runnable block (such as the guide index) get no test.
-PAGES = sorted(page for page in GUIDES.glob("*.md") if _code_blocks(page))
+PAGES = sorted(
+    page for page in [*GUIDES.glob("*.md"), *SKILLS.rglob("*.md")] if _code_blocks(page)
+)
 
 
-@pytest.mark.parametrize("page", PAGES, ids=lambda page: page.stem)
+def _page_id(page: Path) -> str:
+    """Name guide pages by stem and skill files by their path under skills/."""
+
+    if page.is_relative_to(SKILLS):
+        return "skills/" + page.relative_to(SKILLS).as_posix()
+    return page.stem
+
+
+@pytest.mark.parametrize("page", PAGES, ids=_page_id)
 def test_guide_examples_run_and_match_their_output(page, tmp_path, monkeypatch):
     """Run one guide page and fail at the first block that raises or mismatches."""
 
