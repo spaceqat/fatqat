@@ -74,6 +74,8 @@ print(result.get_counts())  # 只有 '00' 和 '11'
   量子纠错、量子模拟、优化和脉冲控制。
 - [API 参考](https://fatqat.readthedocs.io/zh-cn/latest/api/)：
   精确的签名、单位和验证规则。
+- [智能体技能](https://github.com/spaceqat/fatqat/blob/main/skills/README.md)：
+  供编程智能体编写和运行 FatQat 程序时使用的指南。
 
 各版本的变更见[更新日志](https://github.com/spaceqat/fatqat/blob/main/CHANGELOG.md)。
 

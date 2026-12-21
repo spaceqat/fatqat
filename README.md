@@ -80,6 +80,8 @@ print(result.get_counts())  # only '00' and '11'
   error correction, quantum simulation, optimization, and pulse control.
 - [API reference](https://fatqat.readthedocs.io/en/latest/api/):
   exact signatures, units, and validation rules.
+- [Agent skill](https://github.com/spaceqat/fatqat/blob/main/skills/README.md):
+  guidance for coding agents that write and run FatQat programs.
 
 Release notes are in the
 [changelog](https://github.com/spaceqat/fatqat/blob/main/CHANGELOG.md).

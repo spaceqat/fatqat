@@ -41,6 +41,13 @@ Install FatQat in the activated environment:
 python -m pip install fatqat
 ```
 
+!!! tip "Using a coding agent?"
+
+    Give it the FatQat
+    [agent skill](https://github.com/spaceqat/fatqat/blob/main/skills/README.md),
+    which explains how to write and run FatQat programs. The linked page shows
+    where to copy the skill for each agent.
+
 <a id="install-the-development-version-from-source"></a>
 
 ??? note "Install the development version from source"
