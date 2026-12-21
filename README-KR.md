@@ -80,6 +80,8 @@ print(result.get_counts())  # '00'과 '11'만 나타납니다
   오류 정정, 양자 시뮬레이션, 최적화, 펄스 제어 사례를 제공합니다.
 - [API 레퍼런스](https://fatqat.readthedocs.io/ko/latest/api/):
   정확한 함수 시그니처, 단위, 입력 검증 규칙을 확인하실 수 있습니다.
+- [에이전트 스킬](https://github.com/spaceqat/fatqat/blob/main/skills/README.md):
+  코딩 에이전트가 FatQat 프로그램을 작성하고 실행할 때 참고하는 안내서입니다.
 
 릴리스별 변경 사항은 [변경 이력](https://github.com/spaceqat/fatqat/blob/main/CHANGELOG.md)을 참고해 주십시오.
 
