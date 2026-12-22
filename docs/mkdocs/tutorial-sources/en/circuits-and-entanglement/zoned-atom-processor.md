@@ -6,7 +6,7 @@ figure_alts:
   - "The traps of the model processor: a readout zone with an extra row, a storage zone, and an entangling zone of gate sites with two traps each."
   - "The Bell-pair program drawn as a circuit of processor operations: Load, Raman, Pickup, Move, Rydberg, LocalRaman, Dropoff and measurements."
   - "The equivalent circuit: RY on every qubit, four CZ gates, RY on the moved qubits, a barrier and eight measurements."
-  - "Animation of the Bell-pair program: the storage atoms move along the lane to the entangling zone, the four pairs light up at the Rydberg pulse, and all atoms move to readout."
+  - "Animation of the Bell-pair program: the storage atoms move along the lane to the entangling zone, the atoms light up at the Raman pulses, the Rydberg pulse and the measurement, and all atoms move to readout."
   - "Total time and success probability of the Bell-pair program for grids up to 800 atoms: the time grows slowly and the success probability falls exponentially."
 ---
 
@@ -171,11 +171,13 @@ def zoned_model(rows, cols):
 model = zoned_model(2, 2)
 ```
 
-To see the layout we write a small drawing function. It draws the traps as open circles and labels the zones. Optionally it also draws atoms as dots, orange while an AOD holds them, and a yellow disc behind each pair that receives a `CZ`. We will use the same function for the animation at the end.
+To see the layout we write a small drawing function. It draws the traps as open circles and labels the zones. Optionally it also draws atoms as dots, orange while an AOD holds them, a yellow disc behind each pair that receives a `CZ`, a purple disc behind each atom that a Raman pulse rotates, and a green disc behind each atom that is measured. We will use the same function for the animation at the end.
 
 ```python
-def draw(ax, model, positions=(), held=(), pairs=(), title=""):
-    # positions: {atom: (x, y)}; held: atoms in an AOD; pairs: CZ pairs
+def draw(ax, model, positions=(), held=(), pairs=(), rotated=(), measured=(),
+         title=""):
+    # positions: {atom: (x, y)}; held: atoms in an AOD; pairs: CZ pairs;
+    # rotated: atoms a Raman pulse rotates; measured: atoms being measured
     ax.clear()
     ax.set_aspect("equal")
     ax.axis("off")
@@ -192,6 +194,10 @@ def draw(ax, model, positions=(), held=(), pairs=(), title=""):
         (xa, ya), (xb, yb) = positions[a], positions[b]
         middle = ((xa + xb) / 2, (ya + yb) / 2)
         ax.scatter(*middle, s=500, color="gold", alpha=0.45, zorder=1)
+    for atoms, color in ((rotated, "tab:purple"), (measured, "tab:green")):
+        for atom in atoms:
+            x, y = positions[atom]
+            ax.scatter(x, y, s=200, color=color, alpha=0.3, zorder=1)
     for atom, (x, y) in positions.items():
         color = "tab:orange" if atom in held else "tab:blue"
         ax.scatter(x, y, s=35, color=color, zorder=2)
@@ -404,7 +410,7 @@ class AtomTracker:
 
 ## Scheduling a program
 
-The function `schedule` follows the atoms of a program once from start to finish. It lets an `AtomTracker` process every instruction and records the processor after each one: the time, the positions of the atoms, the atoms in the AOD, the gates performed, and the expected errors so far. The result is a list with one step per instruction. In it, atoms are numbered across all quantum registers of the program.
+The function `schedule` follows the atoms of a program once from start to finish. It lets an `AtomTracker` process every instruction and records the processor after each one: the time, the positions of the atoms, the atoms in the AOD, the gates performed, the atoms a Raman pulse rotates or a measurement reads, and the expected errors so far. The result is a list with one step per instruction. In it, atoms are numbered across all quantum registers of the program.
 
 Everything that follows reads this schedule: the simulator takes its gates, the budget its times and errors, and the animation its positions. FatQat's neutral-atom compiler works the same way: `fq.compiler.compile_to_na` produces a schedule that both the simulator and the animation read.
 
@@ -420,6 +426,9 @@ def schedule(model, program):
         measure = isinstance(instruction, ops.Measurement)
         held = [a for atoms in tracker.held.values() for a in atoms]
         cz = [targets for operation, targets in gates if operation is ops.CZ]
+        rotated = [targets[0] for operation, targets in gates
+                   if isinstance(operation, (ops.RX, ops.RY, ops.RZ))]
+        measured = instruction.targets if measure else ()
         steps.append({
             "instruction": instruction,
             "operation": "Measure" if measure else instruction.operation.name,
@@ -428,6 +437,8 @@ def schedule(model, program):
             "held": {number[a] for a in held},
             "gates": gates,
             "pairs": [tuple(number[t] for t in pair) for pair in cz],
+            "rotated": {number[a] for a in rotated},
+            "measured": {number[a] for a in measured},
             "errors": dict(tracker.errors),
         })
     return steps
@@ -612,29 +623,30 @@ The success probability is lower than the fraction of noisy shots in which every
 
 ## Animating the program
 
-The schedule also makes it easy to animate any program for this processor. The function `animate` takes a schedule and draws each scene with `draw`. During a `Move` the atoms slide from their old to their new positions; every other instruction is shown for a moment, and at the Rydberg pulse the entangled pairs light up.
+The schedule also makes it easy to animate any program for this processor. The function `animate` takes a schedule and draws each scene with `draw`. During a `Move` the atoms slide from their old to their new positions; every other instruction is shown for a moment, and the atoms each pulse or measurement acts on light up.
 
 ```python
 def animate(model, steps, slide=10, pause=4):
     def between(p, q, u):  # the point a fraction u of the way from p to q
         return tuple(a + u * (b - a) for a, b in zip(p, q))
 
+    keys = ("positions", "held", "pairs", "rotated", "measured")
     scenes = []
     for before, after in pairwise(steps):
-        start, end = before["positions"], after["positions"]
+        scene = {key: after[key] for key in keys}
+        scene["title"] = after["operation"]
         if after["operation"] == "Move":
+            start, end = before["positions"], after["positions"]
             for k in range(1, slide + 1):
                 u = k / slide
                 positions = {a: between(start[a], end[a], u) for a in start}
-                scenes.append((positions, after["held"], (), "Move"))
+                scenes.append(scene | {"positions": positions})
         else:
-            scene = (end, after["held"], after["pairs"], after["operation"])
             scenes += [scene] * pause
     fig, ax = plt.subplots(figsize=(9, 2.4))
 
     def show(scene):
-        positions, held, pairs, label = scene
-        draw(ax, model, positions, held, pairs, title=label)
+        draw(ax, model, **scene)
 
     animation = FuncAnimation(fig, show, frames=scenes, interval=150)
     plt.close(fig)
