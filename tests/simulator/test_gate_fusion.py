@@ -110,10 +110,13 @@ def test_gate_fusion_limits_are_hashable_values():
 # Each pair is (first gate, second gate, blocks when structure-aware). Keys
 # are diagonal (RZ, CZ), permutation (X), dense (H, RX), or undeclared (None).
 STRUCTURE_PAIRS = [
-    ((Key.RZ, (0,)), (Key.H, (0,)), 2),
+    ((Key.RZ, (0,)), (Key.H, (0,)), 1),
     ((Key.H, (0,)), (Key.CZ, (0, 1)), 2),
-    ((Key.X, (0,)), (Key.H, (0,)), 2),
-    ((None, (0,)), (Key.RZ, (0,)), 2),
+    ((Key.X, (0,)), (Key.H, (0,)), 1),
+    ((None, (0,)), (Key.RZ, (0,)), 1),
+    ((Key.CX, (1, 0)), (None, (0, 1)), 1),
+    ((Key.CZ, (0, 1)), (Key.RY, (0,)), 2),
+    ((Key.RY, (0,)), (Key.RZ, (1,)), 2),
     ((Key.RZ, (0,)), (Key.X, (0,)), 1),
     ((Key.RZ, (0,)), (Key.CZ, (0, 1)), 1),
     ((Key.X, (0,)), (Key.CZ, (0, 1)), 1),
@@ -122,9 +125,7 @@ STRUCTURE_PAIRS = [
 
 
 @pytest.mark.parametrize("aware", [False, True], ids=["unaware", "aware"])
-def test_structure_rule_merges_only_matching_classes(aware):
-    # Dense merges with dense; diagonal and permutation merge with each other.
-    # An undeclared key counts as dense.
+def test_structure_rule_allows_mixed_products_only_on_identical_targets(aware):
     limits = replace(FORCED, structure_aware=aware)
     got = [
         len(_schedule((_gate(first, key1), _gate(second, key2)), (2, 2), limits))
@@ -132,6 +133,11 @@ def test_structure_rule_merges_only_matching_classes(aware):
     ]
 
     assert got == [blocks if aware else 1 for _, _, blocks in STRUCTURE_PAIRS]
+
+
+def test_phase_followed_by_rotation_cannot_widen_as_a_phase():
+    plan = (_gate((0,), Key.RZ), _gate((0,), Key.RY), _gate((0, 1), Key.CZ))
+    assert _schedule(plan, (2, 2), FORCED_AWARE) == ((0, 1), (2,))
 
 
 def test_kernel_specs_use_only_merge_lattice_codes():
@@ -179,10 +185,12 @@ def test_density_matrix_widens_phase_gates_but_keeps_independent_dense_passes():
         _gate((1,), Key.RX),
         _gate((0,), Key.RZ),
         _gate((1,), Key.RZ),
+        _gate((2,), Key.RZ),
+        _gate((3,), Key.RZ),
     )
     dims = (2,) * 7
     fused = fuse_blocks(plan, schedule(plan, dims, limits), dims)
-    assert [step.target_indices for step in fused] == [(0,), (1,), (0, 1)]
+    assert [step.target_indices for step in fused] == [(0,), (1,), (2, 3)]
 
 
 BARRIERS = {

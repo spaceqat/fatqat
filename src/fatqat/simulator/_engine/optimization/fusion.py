@@ -165,7 +165,7 @@ def schedule(
             candidates = (previous, trailing)
 
         for block in candidates:
-            if block is None or block.dense != dense:
+            if block is None or (block.dense != dense and block.targets != targets):
                 continue
             # Even the trailing block can have gaps. Mixing fixed and varying
             # gates across a gap could rebuild a long product on every row.
@@ -178,11 +178,12 @@ def schedule(
                 merged,
                 system_dims,
                 limits.max_dim,
-                cost if dense else None,
+                cost if block.dense or dense else None,
             ):
                 continue
             block.indices.append(index)
             block.targets = merged
+            block.dense |= dense
             block.varying |= varying
             break
         else:
