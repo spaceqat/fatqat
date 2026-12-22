@@ -6,7 +6,7 @@ figure_alts:
   - "The traps of the model processor: a readout zone with an extra row, a storage zone, and an entangling zone of gate sites with two traps each."
   - "The Bell-pair program drawn as a circuit of processor operations: Load, Raman, Pickup, Move, Rydberg, LocalRaman, Dropoff and measurements."
   - "The equivalent circuit: RY on every qubit, four CZ gates, RY on the moved qubits, a barrier and eight measurements."
-  - "Snapshots of the atoms at the Raman pulse, the Rydberg pulse with four highlighted pairs, the two dropoffs and the measurement."
+  - "Animation of the Bell-pair program: the storage atoms move along the lane to the entangling zone, the four pairs light up at the Rydberg pulse, and all atoms move to readout."
   - "Total time and success probability of the Bell-pair program for grids up to 800 atoms: the time grows slowly and the success probability falls exponentially."
 ---
 
@@ -612,15 +612,7 @@ The success probability is lower than the fraction of noisy shots in which every
 
 ## Animating the program
 
-The schedule also makes it easy to animate any program for this processor. The function `animate` takes a schedule and draws each scene with `draw`. During a `Move` the atoms slide from their old to their new positions; every other instruction is shown for a moment, and at the Rydberg pulse the entangled pairs light up. In a Jupyter notebook, show the animation with
-
-~~~python
-from IPython.display import HTML
-
-HTML(animate(model, steps).to_jshtml())
-~~~
-
-Here we draw a few of its scenes side by side instead.
+The schedule also makes it easy to animate any program for this processor. The function `animate` takes a schedule and draws each scene with `draw`. During a `Move` the atoms slide from their old to their new positions; every other instruction is shown for a moment, and at the Rydberg pulse the entangled pairs light up.
 
 ```python
 def animate(model, steps, slide=10, pause=4):
@@ -649,16 +641,9 @@ def animate(model, steps, slide=10, pause=4):
     return animation
 
 
+plt.rcParams["animation.html"] = "jshtml"  # play animations in Jupyter
 animation = animate(model, steps)
-
-scenes = ("Raman", "Rydberg", "Dropoff", "Measure")
-shown = [step for step in steps if step["operation"] in scenes]
-fig, axes = plt.subplots(len(shown), 1, figsize=(9, 2.2 * len(shown)))
-for ax, step in zip(axes, shown):
-    draw(ax, model, step["positions"], step["held"], step["pairs"],
-         title=f"{step['time']:.0f} µs  {step['operation']}")
-fig.tight_layout()
-plt.show()
+animation
 ```
 
 ## Larger processors
