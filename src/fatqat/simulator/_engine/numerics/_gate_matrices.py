@@ -11,6 +11,7 @@ After changing a code value, delete the Numba cache files.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import lru_cache
 from math import prod
 
 import numpy as np
@@ -102,30 +103,17 @@ def _local_places(dims: Sequence[int]) -> list[int]:
     return places
 
 
-def _embedding(
-    from_targets: tuple[int, ...], to_targets: tuple[int, ...], dims: Sequence[int]
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Index maps embedding a ``from_targets`` operator into ``to_targets``.
+@lru_cache(maxsize=128)
+def _embedding_indices(positions: tuple[int, ...], dims: tuple[int, ...]) -> np.ndarray:
+    """Group wide basis indices into copies of a local gate in target order.
 
-    Returns ``(local, base, offsets)``: ``local[x]`` is the narrow row wide
-    index ``x`` selects, ``base[x]`` is ``x`` with the narrow digits cleared,
-    and ``offsets[r]`` is the wide offset of narrow index ``r``. Both index
-    spaces are most-significant-first in their own target order.
+    Each row fixes all spectator digits and enumerates the gate's basis.
+    Only the relative target positions and local dimensions affect the map.
     """
-    to_dims = [dims[t] for t in to_targets]
-    from_dims = [dims[t] for t in from_targets]
-    to_places = _local_places(to_dims)
-    from_places = _local_places(from_dims)
-    positions = [to_targets.index(t) for t in from_targets]
-
-    wide = np.arange(prod(to_dims), dtype=np.int64)
-    narrow = np.arange(prod(from_dims), dtype=np.int64)
-    local = np.zeros_like(wide)
-    offsets = np.zeros_like(narrow)
-    for i, position in enumerate(positions):
-        local += ((wide // to_places[position]) % to_dims[position]) * from_places[i]
-        offsets += ((narrow // from_places[i]) % from_dims[i]) * to_places[position]
-    return local, wide - offsets[local], offsets
+    spectators = tuple(i for i in range(len(dims)) if i not in positions)
+    indices = np.arange(prod(dims)).reshape(dims).transpose(spectators + positions)
+    size = prod(dims[i] for i in positions)
+    return indices.reshape(-1, size)
 
 
 def _embed_dense(
@@ -135,10 +123,8 @@ def _embed_dense(
     dims: Sequence[int],
 ) -> np.ndarray:
     """Widen a dense matrix onto ``to_targets``, tensoring identity onto the rest."""
-    local, base, offsets = _embedding(from_targets, to_targets, dims)
-    size = len(local)
-    out = np.zeros((size, size), dtype=np.complex128)
-    rows = np.arange(size, dtype=np.int64)
-    for column, offset in enumerate(offsets):
-        out[rows, base + offset] = matrix[local, column]
+    positions = tuple(to_targets.index(t) for t in from_targets)
+    indices = _embedding_indices(positions, tuple(dims[t] for t in to_targets))
+    out = np.zeros((indices.size, indices.size), dtype=np.complex128)
+    out[indices[:, :, None], indices[:, None, :]] = matrix
     return out

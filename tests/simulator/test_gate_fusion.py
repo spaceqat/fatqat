@@ -453,7 +453,7 @@ def _mixed(n, layers=3):
     return program
 
 
-def _qudits(layers=2):
+def _qudits(layers=2, *, qubit_first=False):
     """Two qutrits and a qubit, so a pass that assumes qubit dimensions fails.
 
     Every gate is dense, so blocks form under both structure rules. A qutrit
@@ -463,7 +463,7 @@ def _qudits(layers=2):
     rng = np.random.default_rng(SEED)
     qutrits = fq.QuantumRegister(2, dim=3)
     qubit = fq.QuantumRegister(1)
-    program = fq.Program([qutrits, qubit])
+    program = fq.Program([qubit, qutrits] if qubit_first else [qutrits, qubit])
     for _ in range(layers):
         for qutrit in qutrits:
             program.add(ops.SubspaceRX(float(rng.uniform(0, np.pi)), (0, 1)), qutrit)
@@ -479,6 +479,8 @@ CIRCUITS = {
     "qft": lambda: _qft(5),
     "mixed": lambda: _mixed(5),
     "qudits": _qudits,
+    # A different basis order for the same six-dimensional product.
+    "qubit_first": lambda: _qudits(qubit_first=True),
 }
 
 
