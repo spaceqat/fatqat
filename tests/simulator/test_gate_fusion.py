@@ -162,6 +162,20 @@ def test_cost_table_merges_only_when_strictly_cheaper(cost_by_dim, blocks):
     assert len(_schedule((_gate((0,)), _gate((1,))), (2, 2), limits)) == blocks
 
 
+def test_density_matrix_widens_phase_gates_but_keeps_independent_dense_passes():
+    limits = Simulator("DM", runtime="numba")._engine.capabilities.kernels.gate_fusion
+    plan = (
+        _gate((0,), Key.RY),
+        _gate((0,), Key.RX),
+        _gate((1,), Key.RX),
+        _gate((0,), Key.RZ),
+        _gate((1,), Key.RZ),
+    )
+    dims = (2,) * 7
+    fused = fuse_blocks(plan, schedule(plan, dims, limits), dims)
+    assert [step.target_indices for step in fused] == [(0,), (1,), (0, 1)]
+
+
 BARRIERS = {
     "channel": steps.ApplyChannelStep(
         kraus_ops=(np.eye(2, dtype=complex),), target_indices=(0,)
@@ -186,6 +200,48 @@ def test_barrier_closes_block_and_keeps_identity(barrier):
 
     assert len(blocks) == 3
     assert len(fused) == 3 and all(out is step for out, step in zip(fused, plan))
+
+
+def test_fuse_gate_channels_merges_an_adjacent_same_target_pair():
+    # gate M then channel {K_i} on the same targets is the channel {K_i M}:
+    # one super-operator pass instead of two, kraus_ops multiplied through.
+    m = np.array([[0, 1], [1, 0]], dtype=complex)  # X
+    k0 = np.sqrt(0.9) * np.eye(2, dtype=complex)
+    k1 = np.sqrt(0.1) * np.diag([1, -1])
+    gate = ApplyMatrixStep(matrix=m, target_indices=(0,))
+    channel = steps.ApplyChannelStep(kraus_ops=(k0, k1), target_indices=(0,))
+
+    plan = (gate, channel)
+    blocks = schedule(plan, (2,), FORCED, fuse_channels=True)
+    fused = fuse_blocks(plan, blocks, (2,))
+
+    assert len(fused) == 1
+    assert isinstance(fused[0], steps.ApplyChannelStep)
+    assert fused[0].target_indices == (0,)
+    assert np.allclose(fused[0].kraus_ops[0], k0 @ m)
+    assert np.allclose(fused[0].kraus_ops[1], k1 @ m)
+
+
+def test_fuse_gate_channels_leaves_unfusable_pairs_untouched():
+    # Only exact-adjacent, identically-targeted, unconditional pairs merge; a
+    # differently-targeted or conditioned neighbor passes through by identity.
+    m = np.eye(2, dtype=complex)
+    kraus = (np.eye(2, dtype=complex),)
+    gate = ApplyMatrixStep(matrix=m, target_indices=(0,))
+    other_target = steps.ApplyChannelStep(kraus_ops=kraus, target_indices=(1,))
+    conditioned = steps.ApplyChannelStep(
+        kraus_ops=kraus, target_indices=(0,), condition=((0, 1),)
+    )
+    reversed_targets = steps.ApplyChannelStep(
+        kraus_ops=(np.eye(4),), target_indices=(1, 0)
+    )
+    plan = [gate, other_target, gate, conditioned, _gate((0, 1)), reversed_targets]
+
+    blocks = schedule(plan, (2, 2), FORCED, fuse_channels=True)
+    fused = fuse_blocks(plan, blocks, (2, 2))
+
+    assert len(fused) == len(plan)
+    assert all(f is p for f, p in zip(fused, plan))
 
 
 def _sweep_plan():
@@ -740,8 +796,9 @@ def test_operator_engines_keep_their_plan_with_fusion_enabled(monkeypatch, metho
     assert _same_steps(prepared, executed)
 
 
-def test_sweep_fuses_every_bound_entry(monkeypatch):
-    record = _record(monkeypatch, _force_limits(monkeypatch, "SV", "numpy"))
+@pytest.mark.parametrize("runtime", ["numpy", "numba"])
+def test_sweep_fuses_fixed_gates_and_preserves_each_entry(monkeypatch, runtime):
+    record = _record(monkeypatch, _force_limits(monkeypatch, "SV", runtime))
     phi = fq.Parameter("phi")
     program = _brick(4, 2)
     program.add(ops.RX(phi), 0)
@@ -749,7 +806,7 @@ def test_sweep_fuses_every_bound_entry(monkeypatch):
 
     def states(fused):
         results = (
-            Simulator("SV", runtime="numpy")
+            Simulator("SV", runtime=runtime)
             .run_sweep(
                 program,
                 {phi: np.array([0.1, 0.7, 2.0])},
@@ -762,9 +819,14 @@ def test_sweep_fuses_every_bound_entry(monkeypatch):
         return [result.get_statevector() for result in results]
 
     reference = states(False)
+    unfused = record.prepared[-1]
+    record.prepared.clear()
     fused = states(True)
 
-    assert record.calls == 3
+    assert all(len(row) < len(unfused) for row in record.prepared)
+    # The fixed prefix shares one product across the sweep.
+    first = record.prepared[0][0]
+    assert all(row[0] is first for row in record.prepared)
     # Distinct entries, so reusing one entry's fused plan cannot pass.
     assert not any(
         np.allclose(a, b, atol=1e-10) for a, b in itertools.combinations(reference, 2)
@@ -772,16 +834,71 @@ def test_sweep_fuses_every_bound_entry(monkeypatch):
     assert all(np.allclose(a, b, atol=1e-10) for a, b in zip(fused, reference))
 
 
+def test_compiled_shot_sweep_updates_merged_and_conditioned_gates(monkeypatch):
+    # A fixed prefix shifts the varying gates. Two angles then contribute
+    # to one product, while the gate after measurement stays independent.
+    limits = replace(FORCED, min_size=4 * 32)
+    record = _record(monkeypatch, _force_limits(monkeypatch, "SV", "numba", limits))
+    theta = fq.Parameter("theta")
+    phi = fq.Parameter("phi")
+    program = fq.Program(2, 2)
+    program.add(ops.H, 0)
+    program.add(ops.H, 0)
+    program.measure(0, 0)
+    program.add(ops.RX(theta), 1)
+    program.add(ops.RX(phi), 1)
+    program.measure(1, 1)
+    program.add(ops.RY(theta), 0, condition=(1, 1))
+    program.measure(0, 0)
+    values = {theta: [0.0, 0.0, np.pi], phi: [0.0, np.pi, 0.0]}
+    rows = (
+        Simulator("SV", runtime="numba")
+        .run_sweep(
+            program,
+            values,
+            shots=32,
+            execution_config={"fusion": True, "seed": SEED, "max_workers": 2},
+        )
+        .result()
+    )
+    assert len(record.prepared[0]) < len(record.executed[0])
+    assert [row.get_counts() for row in rows] == [{"00": 32}, {"01": 32}, {"11": 32}]
+
+
+@pytest.mark.parametrize("method", ["density_matrix", "superop"])
+def test_noisy_parametric_gate_uses_each_sweep_value(method):
+    theta = fq.Parameter("theta")
+    program = fq.Program(1)
+    program.add(ops.RY(theta), 0)
+    noise = NoiseModel()
+    noise.add(fq.noise.AmplitudeDamping(p=0.25), operation=ops.RY)
+    backend = Simulator(method, runtime="numba", noise=noise)
+    angles = [0.0, 0.4, np.pi]
+    rows = backend.run_sweep(
+        program, {theta: angles}, execution_config={"fusion": True}
+    ).result()
+    for angle, row in zip(angles, rows, strict=True):
+        reference = backend.run(program.assign_parameters({theta: angle})).result()
+        accessor = f"get_{method}"
+        np.testing.assert_allclose(
+            getattr(row, accessor)(), getattr(reference, accessor)(), atol=1e-12
+        )
+
+
 # ---- default limits and the fusion switch -----------------------------------
-# Minimum sizes come from brick-circuit timing: fusion pays off only from the
-# listed physical dimension upward. Timing showed no gain on the Numba density
-# matrix, so its minimum size is an uncalibrated starting point.
+# Single-evolution thresholds also apply to the total work of repeated
+# evolutions sharing a product. Sampling a final state does not repeat it.
 
 DEFAULT_LIMITS = {
     ("SV", "numpy"): _GateFusionLimits(2**20, max_dim=8, structure_aware=False),
     ("DM", "numpy"): _GateFusionLimits(2**10, max_dim=8, structure_aware=False),
     ("SV", "numba"): _GateFusionLimits(2**21, max_dim=8, structure_aware=True),
-    ("DM", "numba"): _GateFusionLimits(2**7, max_dim=4, structure_aware=True),
+    ("DM", "numba"): _GateFusionLimits(
+        2**7,
+        max_dim=4,
+        structure_aware=True,
+        cost_by_dim=((2, 4.0), (3, 9.0), (4, 16.0)),
+    ),
 }
 
 

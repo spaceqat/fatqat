@@ -1,39 +1,9 @@
-"""Numerical gate/channel and operator fusion for Numba engines.
+"""Combine adjacent numerical payloads before packing a Numba operator plan.
 
-Two distinct passes are enabled by ``fusion=True``:
-
-* ``_fuse_gate_channels`` rewrites resolved steps: an unconditional gate and
-  immediately following unconditional channel on identical targets become one
-  channel. There is no whole-system size threshold for this pass.
-* ``_fuse_operator_payloads`` combines adjacent numerical operators, including
-  gates. Operator engines invoke it only above ``_MIN_SIZE_TO_FUSE``; its cost
-  and width limits then decide which neighbors to merge. CSR payloads are
-  barriers. This pass preserves order and does not commute operations.
-
-Numba DM can fuse fixed gate/channel pairs before binding a parameter batch.
-Both runtimes merge adjacent gates with the step-level pass in
-``optimization.fusion``.
-
-Usage by execution route (when fusion is enabled):
-
-    Runtime / representation     Workflow              Fusion passes
-    NumPy / statevector          Python                Step-level gates
-    NumPy / density matrix       Python                Step-level gates
-    NumPy / unitary, superop     Python                None; fusion is rejected
-    Numba / statevector          Python                Step-level gates
-    Numba / statevector          Compiled SV           None
-    Numba / density matrix       Python                Gate/channel, then step-level gates
-    Numba / unitary              Compiled operator     Operator payloads only
-    Numba / superoperator        Compiled operator     Both, in that order
-
-The step-level pass runs once per bound plan in the parent, before shot
-dispatch, and only at or above the engine's minimum system size. Process-based
-shots therefore receive the fused plan, and workers do not fuse again.
-
-For compiled superoperator execution, gate/channel fusion precedes construction
-of numerical payloads, then operator fusion precedes packing. Compiled unitary
-execution uses only the latter pass. Neither pass runs inside the execution loop
-or per shot. Compiled SV trajectories do not currently use either pass.
+The shared step planner has already handled gate/channel pairs. Here the
+operator engine sees actual matrix structure and row dimensions, including
+both halves of a superoperator. It can compose wide monomials without
+densifying them and leave sparse payloads intact.
 """
 
 from __future__ import annotations
@@ -45,50 +15,8 @@ from math import prod
 import numpy as np
 from numba import njit
 
-from ....._backends.steps import ApplyChannelStep, ApplyMatrixStep
 from .._gate_matrices import _embed_dense, _local_places
 from ._apply import _DENSE, _DIAGONAL, _PERMUTATION
-
-# --- gate/channel fusion ---
-
-
-def _fuse_gate_channels(plan: Sequence, *, max_dim: int | None = None) -> list:
-    """Merge each unconditional gate directly followed by an unconditional
-    channel on the same targets into the one channel it equals.
-
-    ``channel(gate(rho)) = sum_i K_i (M rho M^dagger) K_i^dagger =
-    sum_i (K_i M) rho (K_i M)^dagger`` is itself a Kraus channel, so the pair
-    collapses to a single `ApplyChannelStep` with operators ``{K_i M}`` - one
-    super-operator pass over ``vec(rho)`` instead of two. Only exact-adjacent,
-    identically-targeted, unconditional pairs merge. When set, `max_dim`
-    bounds the gate dimension to limit the cost of composing Kraus operators.
-    Composition agrees with the two-pass form to floating-point round-off.
-    A gate is deterministic in density-matrix evolution, so folding it into
-    the following channel preserves the RNG stream.
-    """
-    fused: list = []
-    i = 0
-    while i < len(plan):
-        step = plan[i]
-        nxt = plan[i + 1] if i + 1 < len(plan) else None
-        if (
-            isinstance(step, ApplyMatrixStep)
-            and step.condition is None
-            and isinstance(nxt, ApplyChannelStep)
-            and nxt.condition is None
-            and nxt.target_indices == step.target_indices
-            and (max_dim is None or step.matrix.shape[0] <= max_dim)
-        ):
-            merged = tuple(kraus @ step.matrix for kraus in nxt.kraus_ops)
-            fused.append(
-                ApplyChannelStep(kraus_ops=merged, target_indices=step.target_indices)
-            )
-            i += 2
-        else:
-            fused.append(step)
-            i += 1
-    return fused
-
 
 # --- operator fusion policy and state ---
 #

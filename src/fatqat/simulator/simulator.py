@@ -543,13 +543,10 @@ class Simulator:
                   the engine to merge compatible adjacent operations. It is
                   accepted for ``statevector`` and ``density_matrix`` on
                   either runtime, and for ``unitary`` and ``superop`` on
-                  Numba; NumPy rejects it for ``unitary`` and ``superop``.
-                  The engine may skip merging, for example on a small system.
-                  Merging follows program order and does not reorder gates.
-                  One merged matrix spans only a few qubits. On a wider
-                  register, gates on the same qubits merge best when they are
-                  adjacent: write ``RX(q0), RZ(q0), RX(q1), RZ(q1), ...``
-                  rather than ``RX(q0), RX(q1), ..., RZ(q0), RZ(q1), ...``.
+                  Numba. NumPy rejects it for ``unitary`` and ``superop``.
+                  Fusion preserves program order. The engine may skip
+                  merging when little work would be saved. Matrix products
+                  can change floating-point rounding and individual samples.
                   It is rejected when the run tracks atom occupancy, so
                   ``AtomArraySimulator`` always rejects it. Do not use it with
                   a custom operation that enables occupancy during the run.

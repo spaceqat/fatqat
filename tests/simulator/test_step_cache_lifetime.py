@@ -148,7 +148,8 @@ def test_sweep_keeps_fixed_resolutions_and_releases_replaced_rows(monkeypatch, m
         assert np.allclose(getattr(result, accessor)(), getattr(reference, accessor)())
 
 
-def test_dm_sweep_reuses_fixed_noisy_gate_with_fusion(monkeypatch):
+@pytest.mark.parametrize("method", ["density_matrix", "superop"])
+def test_sweep_reuses_fixed_noisy_gate_with_fusion(monkeypatch, method):
     pytest.importorskip("numba")
     from fatqat.simulator._engine.numerics.numba_kernels import _matrix_cache
 
@@ -160,8 +161,8 @@ def test_dm_sweep_reuses_fixed_noisy_gate_with_fusion(monkeypatch):
     program.add(ops.RY(theta), 0)
     angles = [0.1, 0.4, 0.7]
     options = {"shots": 0, "result_config": {"counts": False, "final_state": True}}
-    reference = Simulator("DM", runtime="numpy", noise=noise)
-    backend = Simulator("DM", runtime="numba", noise=noise)
+    reference = Simulator(method, runtime="numpy", noise=noise)
+    backend = Simulator(method, runtime="numba", noise=noise)
     build = _matrix_cache._kraus_superop_kernel
     builds = 0
 
@@ -177,8 +178,9 @@ def test_dm_sweep_reuses_fixed_noisy_gate_with_fusion(monkeypatch):
     assert builds == 1
     for angle, row in zip(angles, rows, strict=True):
         expected = reference.run(program.assign_parameters({theta: angle}), **options)
+        accessor = f"get_{method}"
         assert np.allclose(
-            row.get_density_matrix(), expected.result().get_density_matrix()
+            getattr(row, accessor)(), getattr(expected.result(), accessor)()
         )
 
 

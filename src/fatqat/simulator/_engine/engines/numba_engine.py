@@ -125,9 +125,9 @@ from .._execution_policy import (
     _adaptive_thread_worker_ceiling,
 )
 from .._numba_scope import _kernel_thread_workers, _thread_scope
+from ..binding import _parameter_batch_size
 from ..numerics.numba_kernels._fusion import (
     _MIN_SIZE_TO_FUSE,
-    _fuse_gate_channels,
     _fuse_operator_payloads,
 )
 from ..numerics.numba_kernels._measurement import (
@@ -165,11 +165,11 @@ from ..numerics.numba_kernels._fixed_photon import (
 )
 from ..numerics.numpy_kernels._fixed_photon import _fixed_photon_probabilities
 from ..numerics.numpy_kernels._reset import _reset_superoperator
-from ..binding import _bind_parameter_batch
 from ..numerics.numba_kernels._expectation import (
     expectation_density_matrix,
     expectation_statevector,
 )
+from ..optimization import fusion
 from ..state import EvolutionState
 from .ndarray_engine import _NdarrayEngine
 from .numpy_engine import NumpyFixedPhotonEngine
@@ -472,12 +472,11 @@ class NumbaSVEngine(_NdarrayEngine):
             outcome_keys, outcome_counts = reduce_to_counts(rows)
             return RawResult(outcome_keys=outcome_keys, outcome_counts=outcome_counts)
 
-    def execute(
+    def _execute_batch(
         self,
         plan: tuple[ResolvedStep, ...],
-        *,
         context: _RunContext,
-        simulation_config: SimulationConfig,
+        policy: ExecutionPolicy,
         initial_state: EvolutionState[np.ndarray],
     ) -> Iterator[RawResult[np.ndarray]]:
         """Execute a parameter batch, packing compiled workflows only once.
@@ -492,21 +491,27 @@ class NumbaSVEngine(_NdarrayEngine):
         batches execute entry by entry. Results are yielded in batch order,
         as in `MatrixEngine.execute`.
         """
-        positions = tuple(
-            index
-            for index, step in enumerate(plan)
-            if isinstance(step, ApplyParametricMatrixStep)
-        )
-        policy = self._select_policy(
-            plan,
-            context=context,
-            simulation_config=simulation_config,
-            initial_state=initial_state,
-        )
         # Compiled single pass: evolve blocks of entries in one compiled call,
         # then sample and yield each entry's state; a block is freed once all
         # of its entries are consumed.
         if policy.workflow == "numba_single_pass":
+            if policy.fusion:
+                entries = _parameter_batch_size(
+                    [
+                        step
+                        for step in plan
+                        if isinstance(step, ApplyParametricMatrixStep)
+                    ]
+                )
+                schedule = fusion.prepare(
+                    plan,
+                    context.system_dims,
+                    self.capabilities.kernels,
+                    repetitions=entries,
+                    fixed_only=True,
+                )
+                if schedule is not None:
+                    plan = schedule.apply_fixed(plan, context.system_dims)
             payload = self.prepare_payload(
                 plan,
                 system_dims=context.system_dims,
@@ -532,20 +537,24 @@ class NumbaSVEngine(_NdarrayEngine):
                     )
             return
 
-        # Every other workflow binds and runs one entry at a time, yielding each
-        # result before the next entry starts. Compiled trajectories pack the
-        # first entry and patch later entries' gate matrices; the Python
-        # workflow executes each bound plan like an ordinary run.
+        if policy.workflow != "numba_trajectories":
+            yield from super()._execute_batch(plan, context, policy, initial_state)
+            return
+
+        # Packed positions address the effective plan. Several parametric gates
+        # can now change one matrix, and earlier blocks can shift its position.
+        rows, schedule = self._bind_batch(plan, context, policy)
+        positions = (
+            schedule.varying
+            if schedule is not None
+            else tuple(
+                index
+                for index, step in enumerate(plan)
+                if isinstance(step, ApplyParametricMatrixStep)
+            )
+        )
         packed: _NumbaTrajectoryExecution | None = None
-        for bound in _bind_parameter_batch(plan, context.system_dims):
-            if policy.workflow != "numba_trajectories":
-                yield self._dispatch_by_shot_strategy(
-                    self._apply_gate_fusion(bound, context, policy),
-                    context,
-                    policy,
-                    initial_state,
-                )
-                continue
+        for bound in rows:
             if packed is None:
                 payload = packed = self.prepare_payload(
                     bound,
@@ -583,7 +592,7 @@ class NumbaDMEngine(_NdarrayEngine):
     """Density-matrix engine with Numba-jitted, key-driven numeric kernels.
 
     Binds Numba numerical functions to the shared Python workflow. Execution
-    runs within the selected thread scope. With fusion enabled, small fixed
+    runs within the selected thread scope. With fusion enabled, small
     gate/channel pairs can share one pass over the density matrix.
 
     Both a gate and a channel apply as one super-operator pass over
@@ -603,9 +612,16 @@ class NumbaDMEngine(_NdarrayEngine):
             supports_kernel_threads=True,
             thread_capacity=_MAX_THREADS,
             supports_fusion=True,
+            # A dense gate of dimension d applies a d²-by-d² superoperator.
+            # Widening two independent qubit rotations costs more than two
+            # passes, while repeated rotations on one qubit still save work.
             gate_fusion=_GateFusionLimits(
-                min_size=2**7, max_dim=4, structure_aware=True
+                min_size=2**7,
+                max_dim=4,
+                structure_aware=True,
+                cost_by_dim=((2, 4.0), (3, 9.0), (4, 16.0)),
             ),
+            fuse_gate_channels=True,
         ),
         supports_process_shots=True,
     )
@@ -626,30 +642,6 @@ class NumbaDMEngine(_NdarrayEngine):
             simulation_config=simulation_config,
             initial_state=initial_state,
             capabilities=self.capabilities,
-        )
-
-    def execute(
-        self,
-        plan: tuple[ResolvedStep, ...],
-        *,
-        context: _RunContext,
-        simulation_config: SimulationConfig,
-        initial_state: EvolutionState[np.ndarray],
-    ) -> Iterator[RawResult[np.ndarray]]:
-        # Fuse fixed pairs before binding so every sweep row shares the same
-        # channel step and its cached superoperator. Superop has its own pass.
-        limits = self.capabilities.kernels.gate_fusion
-        if (
-            simulation_config.fusion
-            and limits is not None
-            and any(isinstance(step, ApplyChannelStep) for step in plan)
-        ):
-            plan = tuple(_fuse_gate_channels(plan, max_dim=limits.max_dim))
-        return super().execute(
-            plan,
-            context=context,
-            simulation_config=simulation_config,
-            initial_state=initial_state,
         )
 
     def __init__(self, name: str = "numba-dm"):
@@ -775,9 +767,8 @@ class _NumbaOperatorRunMixin:
         """Resolve, optionally fuse, and pack the operator plan once."""
         assert policy.workflow == "numba_operator"
         self.configure_system(system_dims, n_clbits)
-        execution_plan = self._operator_execution_plan(plan, policy)
-        self._retain_step_caches(execution_plan)
-        payloads = self._operator_payloads(list(execution_plan))
+        self._retain_step_caches(plan)
+        payloads = self._operator_payloads(list(plan))
         row_dims = self._operator_row_dims()
         n_columns = prod(row_dims) if row_dims else 1
         flat_size = n_columns * n_columns
@@ -788,12 +779,6 @@ class _NumbaOperatorRunMixin:
         packed, scratch_rows = _pack_operator_plan(payloads, row_dims, n_columns)
         n_chunks = _operator_chunks(len(payloads), flat_size, n_columns, policy)
         return _NumbaOperatorExecution(packed, scratch_rows, n_columns, n_chunks)
-
-    def _operator_execution_plan(
-        self, plan: tuple[ResolvedStep, ...], policy: ExecutionPolicy
-    ) -> tuple[ResolvedStep, ...]:
-        del policy
-        return plan
 
     def execute_payload(
         self,
@@ -889,6 +874,7 @@ class NumbaSuperopEngine(_NumbaOperatorRunMixin, NumbaDMEngine):
             supports_kernel_threads=True,
             thread_capacity=_MAX_THREADS,
             supports_fusion=True,
+            fuse_gate_channels=True,
         ),
         supports_process_shots=False,
     )
@@ -938,13 +924,6 @@ class NumbaSuperopEngine(_NumbaOperatorRunMixin, NumbaDMEngine):
                 row_targets = tuple(n + t for t in targets) + targets
                 payloads.append((superop, code, columns, values, sparse, row_targets))
         return payloads
-
-    def _operator_execution_plan(
-        self, plan: tuple[ResolvedStep, ...], policy: ExecutionPolicy
-    ) -> tuple[ResolvedStep, ...]:
-        if not policy.fusion:
-            return plan
-        return tuple(_fuse_gate_channels(list(plan)))
 
 
 # --- fixed-photon engine ---

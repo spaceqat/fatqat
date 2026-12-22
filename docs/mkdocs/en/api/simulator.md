@@ -93,7 +93,9 @@ Use [`set_default_runtime()`][fatqat.simulator.set_default_runtime] to change
 the default for new simulators.
 
 Pass `execution_config` to [`run()`][fatqat.simulator.Simulator.run] to set a
-sampling seed, choose parallelism, or control error handling for that call.
+sampling seed, choose parallelism, enable
+[gate fusion](../guide/performance.md#try-gate-fusion), or control error
+handling for that call.
 The `run()` entry below lists the accepted keys, defaults, and restrictions.
 
 With the automatic settings, the simulator uses at most one kind of parallelism,

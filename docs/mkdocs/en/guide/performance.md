@@ -119,6 +119,28 @@ assert np.allclose(states["numpy"], states["numba"])
 Measure a representative circuit with the same method and result request.
 For startup latency, time the first call in a fresh Python process separately.
 
+## Try gate fusion
+
+When a circuit applies several gates to the same few subsystems, try
+`execution_config={"fusion": True}`. For example, the simulator can combine
+two adjacent rotations on one qubit and read and write the state once.
+Repeated shots that each evolve a new trajectory can share that matrix.
+In a parameter sweep, gates with fixed angles can share a product across
+rows, while each row still uses its own parameter values.
+
+Fusion follows program order. If independent rotations can be written in
+either order, grouping them by qubit keeps the combined matrix small.
+For example, place both rotations on qubit 0 together before moving to
+qubit 1. Preserve the order of gates that depend on one another.
+
+Building a wider matrix costs time and can make each application more
+expensive. Fusion is off by default, and the simulator can skip it even
+when enabled. Compare warmed runs with the same circuit, shot count and
+result request. Allow for floating-point rounding when comparing states
+and compare distributions for sampled results. See the
+[Simulator API](../api/simulator.md#runtime-and-execution) for supported
+methods and restrictions on atom occupancy.
+
 ## Sweep parameters without rebuilding
 
 Parameter scans and variational algorithms repeatedly run the same circuit

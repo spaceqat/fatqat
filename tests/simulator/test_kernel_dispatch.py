@@ -26,10 +26,7 @@ from fatqat.simulator._engine._execution_policy import _ExecutionPolicy
 numba = pytest.importorskip("numba")
 
 # pylint: disable=wrong-import-position  # these need the importorskip above
-from fatqat.simulator._engine.engines.numba_engine import (
-    _fuse_gate_channels,
-    NumbaSVEngine,
-)
+from fatqat.simulator._engine.engines.numba_engine import NumbaSVEngine
 from fatqat.simulator._engine.numerics.numba_kernels._apply import (
     _DENSE,
     _classify_matrix,
@@ -317,24 +314,6 @@ def test_superop_csr_keeps_half_full_with_empty_rows(dim):
     assert _superop_csr(view) is None
 
 
-def test_fuse_gate_channels_merges_an_adjacent_same_target_pair():
-    # gate M then channel {K_i} on the same targets is the channel {K_i M}:
-    # one super-operator pass instead of two, kraus_ops multiplied through.
-    m = np.array([[0, 1], [1, 0]], dtype=complex)  # X
-    k0 = np.sqrt(0.9) * np.eye(2, dtype=complex)
-    k1 = np.sqrt(0.1) * np.array([[0, 1], [1, 0]], dtype=complex)
-    gate = ApplyMatrixStep(matrix=m, target_indices=(0,))
-    channel = ApplyChannelStep(kraus_ops=(k0, k1), target_indices=(0,))
-
-    fused = _fuse_gate_channels([gate, channel])
-
-    assert len(fused) == 1
-    assert isinstance(fused[0], ApplyChannelStep)
-    assert fused[0].target_indices == (0,)
-    assert np.allclose(fused[0].kraus_ops[0], k0 @ m)
-    assert np.allclose(fused[0].kraus_ops[1], k1 @ m)
-
-
 def test_choose_chunk_count_floor_scales_with_thread_count():
     # The parallel floor is per-thread (`_MAX_THREADS * _GRAIN_TO_THREAD`), so a
     # state stays serial just below it and splits across threads at it - the
@@ -525,21 +504,3 @@ def test_sweep_changing_gate_structure_matches_explicit_runs(permutation_first):
         for value in values
     ]
     assert [result.get_counts() for result in swept] == explicit
-
-
-def test_fuse_gate_channels_leaves_unfusable_pairs_untouched():
-    # Only exact-adjacent, identically-targeted, unconditional pairs merge; a
-    # differently-targeted or conditioned neighbor passes through by identity.
-    m = np.eye(2, dtype=complex)
-    kraus = (np.eye(2, dtype=complex),)
-    gate = ApplyMatrixStep(matrix=m, target_indices=(0,))
-    other_target = ApplyChannelStep(kraus_ops=kraus, target_indices=(1,))
-    conditioned = ApplyChannelStep(
-        kraus_ops=kraus, target_indices=(0,), condition=((0, 1),)
-    )
-    plan = [gate, other_target, gate, conditioned]
-
-    fused = _fuse_gate_channels(plan)
-
-    assert len(fused) == len(plan)
-    assert all(f is p for f, p in zip(fused, plan))

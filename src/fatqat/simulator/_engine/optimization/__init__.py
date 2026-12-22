@@ -1,1 +1,1 @@
-"""Engine-independent passes that rewrite bound execution plans."""
+"""Engine-independent execution plan optimizations."""
