@@ -152,7 +152,7 @@ class NumpySVEngine(_NdarrayEngine):
             thread_capacity=1,
             supports_fusion=True,
             gate_fusion=_GateFusionLimits(
-                min_size=2**20, max_dim=8, structure_aware=False
+                min_size=2**16, max_dim=8, structure_aware=False
             ),
         ),
         supports_process_shots=True,

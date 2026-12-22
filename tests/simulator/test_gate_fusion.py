@@ -946,7 +946,7 @@ def test_noisy_parametric_gate_uses_each_sweep_value(method):
 # evolutions sharing a product. Sampling a final state does not repeat it.
 
 DEFAULT_LIMITS = {
-    ("SV", "numpy"): _GateFusionLimits(2**20, max_dim=8, structure_aware=False),
+    ("SV", "numpy"): _GateFusionLimits(2**16, max_dim=8, structure_aware=False),
     ("DM", "numpy"): _GateFusionLimits(2**8, max_dim=8, structure_aware=False),
     ("SV", "numba"): _GateFusionLimits(
         2**16, max_dim=8, structure_aware=True, min_size_to_widen_dense=2**21
@@ -980,7 +980,7 @@ def test_numba_statevector_delays_widening_dense_gates_only():
     assert _schedule(phases, (2,) * 16, limits) == ((0, 1),)
 
 
-@pytest.mark.parametrize(("method", "qubits"), [("SV", 20), ("DM", 8)])
+@pytest.mark.parametrize(("method", "qubits"), [("SV", 16), ("DM", 8)])
 def test_numpy_default_minimum_size_decides_fusion(monkeypatch, method, qubits):
     record = _record(monkeypatch, _engine_class(method, "numpy"))
 
