@@ -18,7 +18,8 @@ class Operation:
     values such as ``ops.RX(0.2)`` before adding them.
 
     ``Operation`` is also the extension base for custom operations. An
-    ordinary subclass declares a public ``name`` and ``num_subsystems``. A
+    ordinary subclass declares ``num_subsystems`` and may declare a public
+    ``name``; without one, the operation is named after its class. A
     non-negative integer gives the exact number of logical target
     expressions; ``None`` gives variable arity with a minimum of one target.
     A custom operation also needs a compatible backend implementation;
@@ -26,6 +27,8 @@ class Operation:
 
     Attributes:
         name: Stable name used in diagnostics and user-facing displays.
+            Defaults to the class name. A subclass of an operation that sets
+            a name inherits that name.
         num_subsystems: Exact non-negative number of logical targets, or
             ``None`` for variable arity.
 
@@ -42,6 +45,7 @@ class Operation:
     """
 
     name: ClassVar[str] = "OP"
+    _name_given: ClassVar[bool] = False
     num_subsystems: ClassVar[int | None] = 1
     _min_subsystems: ClassVar[int] = 1
     _is_direct_control: ClassVar[bool] = False
@@ -58,6 +62,10 @@ class Operation:
                     f"{retired_name} is no longer supported on Operation "
                     "subclasses; declare num_subsystems instead"
                 )
+        if "name" in cls.__dict__:
+            cls._name_given = True
+        elif not cls._name_given:
+            cls.name = cls.__name__
         if "accepts_views" in cls.__dict__:
             _warn_accepts_views_deprecated()
         n = cls.num_subsystems
@@ -124,9 +132,10 @@ class CustomOperation(Operation):
     a shot together. For a gate that is a matrix, inherit from `Operation`
     and register a matrix rule instead.
 
-    Define ``name``, any parameters, and ``num_subsystems``: a positive target
-    count, ``0`` for classical-only operations, or ``None`` for one or more
-    targets. If omitted, ``num_subsystems`` defaults to ``1``.
+    Define any parameters and ``num_subsystems``: a positive target count,
+    ``0`` for classical-only operations, or ``None`` for one or more targets.
+    If omitted, ``num_subsystems`` defaults to ``1``. The operation is named
+    after its class unless it sets ``name``.
 
     Examples:
         Describe a classical-only operation with a parameter:
@@ -135,12 +144,14 @@ class CustomOperation(Operation):
         >>> import fatqat.operations as ops
         >>> @dataclass(frozen=True)
         ... class RecordValue(ops.CustomOperation):
-        ...     name = "RecordValue"
         ...     num_subsystems = 0
         ...     value: int
         >>> record = RecordValue(value=3)
+        >>> record.name
+        'RecordValue'
 
-        Reuse one instance for a parameter-free operation, like ``ops.X``:
+        Reuse one instance for a parameter-free operation, like ``ops.X``,
+        and give it the name of the instance:
 
         >>> import fatqat as fq
         >>> class MyOperationGate(ops.CustomOperation):

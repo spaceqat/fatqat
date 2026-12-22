@@ -338,6 +338,34 @@ def _adapt_legacy_condition_controls(circuit) -> None:
         )
 
 
+def _add_custom_box_colors(theme, circuit, fatqat_style, background) -> None:
+    """Give every custom box name its own fill, in order of first appearance.
+
+    Custom operations would otherwise all share ``default_gate``. Colors come
+    from the same palette as the built-in gates, starting after the colors the
+    common built-ins use, with the same restrained tint. Once the palette is
+    used up, a lighter tint keeps the next names distinct from the first ones.
+    """
+    reserved = set(theme) | {"barrier", "|0>", _BARRIER_RENDER_LABEL}
+    reserved.update(name for name, _, _ in _NATIVE_GATES.values())
+    items = circuit.instructions if hasattr(circuit, "instructions") else circuit.gates
+    names = []
+    for item in items:
+        gate = getattr(item, "operation", item)
+        name = getattr(gate, "name", None)
+        if (
+            isinstance(name, str)
+            and name not in reserved
+            and type(gate).__name__ != "Measurement"
+            and name not in names
+        ):
+            names.append(name)
+    size = len(fatqat_style.series)
+    for position, name in enumerate(names):
+        amount = 0.38 if (position // size) % 2 == 0 else 0.2
+        theme[name] = _tint(fatqat_style.series_color(3 + position), background, amount)
+
+
 def _render_matplotlib(circuit, **kwargs):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -428,6 +456,7 @@ def _render_matplotlib(circuit, **kwargs):
             "BERKELEY": colors[2],
             "FREDKIN": colors[2],
         }
+        _add_custom_box_colors(renderer.style.theme, circuit, fatqat_style, background)
         if "bgcolor" not in kwargs:
             renderer.style.bgcolor = background
         if "color" not in kwargs:
@@ -726,11 +755,13 @@ def _add_operation(circuit, step, qubit_index, clbit_index, *, barrier_markers=F
     # Any other operation - a user-defined custom gate, a gate QuTiP lacks
     # (e.g. Sdg or Tdg), or a qudit gate (Shift, Clock, Sum, ...) - is
     # drawn as a labeled box carrying its own name. This is what keeps drawing
-    # total: an unknown gate produces a named box instead of an error.
+    # total: an unknown gate produces a named box instead of an error. An
+    # operation without targets acts on the device as a whole, so its box
+    # spans every qubit wire.
     _add_box(
         circuit,
         operation.name,
-        wires,
+        wires or list(range(len(qubit_index))),
         classical_controls,
         arg_label=conditioned_label(operation.name),
         classical_control_value=classical_control_value,
