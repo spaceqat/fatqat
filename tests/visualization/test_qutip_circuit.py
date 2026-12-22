@@ -161,6 +161,58 @@ def test_custom_gate_name_collision_stays_a_plain_box():
     assert controls == []
 
 
+@dataclass(frozen=True)
+class _Global(ops.CustomOperation):
+    """A custom operation without targets that acts on the whole device."""
+
+    num_subsystems: ClassVar[int] = 0
+
+
+def test_operation_without_targets_draws_as_a_box_over_every_wire():
+    program = fq.Program(3)
+    program.add(_Global(), ())
+
+    ((name, targets, controls, _),) = _elements(to_qutip_circuit(program))
+
+    assert name == "_Global"
+    assert targets == [0, 1, 2]
+    assert controls == []
+
+
+@dataclass(frozen=True)
+class _Other(ops.CustomOperation):
+    """A second custom operation, to compare box colors."""
+
+    num_subsystems: ClassVar[int] = 1
+
+
+def _box_fill(figure, label):
+    axis = figure.axes[0]
+    text = next(t for t in axis.texts if t.get_text() == label)
+    x, y = text.get_position()
+    patch = next(
+        p
+        for p in axis.patches
+        if isinstance(p, FancyBboxPatch)
+        and p.contains_point(axis.transData.transform((x, y)))
+    )
+    return to_hex(patch.get_facecolor())
+
+
+def test_custom_operations_get_one_fill_per_name():
+    program = fq.Program(2)
+    program.add(_Custom(), 0)
+    program.add(_Other(), 1)
+    program.add(_Custom(), 1)
+    program.add(ops.H, 0)
+    figure = program.draw()
+    try:
+        assert _box_fill(figure, "MyG") != _box_fill(figure, "_Other")
+        assert _box_fill(figure, "MyG") != _box_fill(figure, "H")
+    finally:
+        plt.close(figure)
+
+
 def test_measurement_reset_barrier_and_condition_translate():
     program = fq.Program(2, 2)
     program.measure(0, 0)
