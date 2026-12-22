@@ -59,10 +59,15 @@ def _gate(targets, key=None, dims=None, condition=None):
 
 
 def _assert_partition(blocks, plan):
-    # A range may carry a step, so only these two checks reject blocks that
-    # skip, repeat, or reorder steps.
-    assert [index for block in blocks for index in block] == list(range(len(plan)))
-    assert all(block.step == 1 for block in blocks)
+    # Each step appears exactly once and each subsystem sees its original
+    # sequence, even when independent gates share an earlier block.
+    order = [index for block in blocks for index in block]
+    assert sorted(order) == list(range(len(plan)))
+    latest = {}
+    for index in order:
+        for target in getattr(plan[index], "target_indices", ()):
+            assert latest.get(target, -1) < index
+            latest[target] = index
 
 
 def _schedule(plan, dims, limits):
@@ -145,6 +150,10 @@ def test_width_limit_uses_local_hilbert_dimension():
     # Two qutrits span dimension 9, not 2**2.
     assert len(_schedule(two_qutrits, (3, 3), replace(FORCED, max_dim=8))) == 2
     assert len(_schedule(two_qutrits, (3, 3), replace(FORCED, max_dim=9))) == 1
+    # A previous three-qubit gate cannot absorb another gate at this
+    # width. The final two gates can still share a two-qubit product.
+    plan = (_gate((0, 1, 2)), _gate((3,)), _gate((0,)))
+    assert len(_schedule(plan, (2,) * 4, four)) == 2
 
 
 @pytest.mark.parametrize(
@@ -193,10 +202,11 @@ BARRIERS = {
 
 @pytest.mark.parametrize("barrier", BARRIERS.values(), ids=BARRIERS.keys())
 def test_barrier_closes_block_and_keeps_identity(barrier):
-    plan = (_gate((0,)), barrier, _gate((0,)))
+    # The boundary acts on subsystem 0 and must also fence subsystem 1.
+    plan = (_gate((1,)), barrier, _gate((1,)))
 
-    blocks = _schedule(plan, (2,), FORCED)
-    fused = fuse_blocks(plan, blocks, (2,))
+    blocks = _schedule(plan, (2, 2), FORCED)
+    fused = fuse_blocks(plan, blocks, (2, 2))
 
     assert len(blocks) == 3
     assert len(fused) == 3 and all(out is step for out, step in zip(fused, plan))
@@ -211,15 +221,15 @@ def test_fuse_gate_channels_merges_an_adjacent_same_target_pair():
     gate = ApplyMatrixStep(matrix=m, target_indices=(0,))
     channel = steps.ApplyChannelStep(kraus_ops=(k0, k1), target_indices=(0,))
 
-    plan = (gate, channel)
-    blocks = schedule(plan, (2,), FORCED, fuse_channels=True)
-    fused = fuse_blocks(plan, blocks, (2,))
+    plan = (_gate((1,)), gate, channel, _gate((1,)))
+    blocks = schedule(plan, (2, 2), FORCED, fuse_channels=True)
+    before, fused, after = fuse_blocks(plan, blocks, (2, 2))
 
-    assert len(fused) == 1
-    assert isinstance(fused[0], steps.ApplyChannelStep)
-    assert fused[0].target_indices == (0,)
-    assert np.allclose(fused[0].kraus_ops[0], k0 @ m)
-    assert np.allclose(fused[0].kraus_ops[1], k1 @ m)
+    assert before is plan[0] and after is plan[-1]
+    assert isinstance(fused, steps.ApplyChannelStep)
+    assert fused.target_indices == (0,)
+    assert np.allclose(fused.kraus_ops[0], k0 @ m)
+    assert np.allclose(fused.kraus_ops[1], k1 @ m)
 
 
 def test_fuse_gate_channels_leaves_unfusable_pairs_untouched():
@@ -270,9 +280,8 @@ def test_fuse_blocks_rejects_unbound_parametric_plan():
 
 
 @pytest.mark.parametrize("limits", [FORCED, FORCED_AWARE], ids=["unaware", "aware"])
-def test_schedule_matches_before_and_after_binding(limits):
-    # Binding must not move block boundaries, so parametric steps take their
-    # structure from the kernel key, not from the bound matrix: RX(0) is I.
+def test_parametric_gate_structure_is_independent_of_angle(limits):
+    # The declared structure applies to every angle, even when RX(0) is I.
     lowered = _sweep_plan()
     bound = list(_bind_parameter_batch(lowered, (2, 2)))
     first = lowered[0]
@@ -290,10 +299,10 @@ def test_schedule_matches_before_and_after_binding(limits):
 
 
 @pytest.mark.parametrize("limits", [FORCED, FORCED_AWARE], ids=["unaware", "aware"])
-def test_linear_scan_groups_layers_by_width(limits):
-    layers = tuple(_gate((q,), Key.X) for q in range(6))
-    layers += tuple(_gate((q,), Key.Y) for q in range(6))
-    dims = (2,) * 6
+def test_independent_layers_share_blocks_within_the_width_limit(limits):
+    layers = tuple(_gate((q,), Key.X) for q in range(7))
+    layers += tuple(_gate((q,), Key.Y) for q in range(7))
+    dims = (2,) * 7
 
     blocks = _schedule(layers, dims, limits)
     targets = [
@@ -301,11 +310,25 @@ def test_linear_scan_groups_layers_by_width(limits):
         for block in blocks
     ]
 
-    assert targets == [(0, 1, 2), (3, 4, 5), (0, 1, 2), (3, 4, 5)]
-    assert len(_schedule(layers, dims, replace(limits, max_dim=2))) == 12
-    # A barrier closes the open block even when it acts on other targets.
-    measure_q5 = steps.MeasurementStep(measured_indices=(5,), classical_indices=(0,))
-    assert len(_schedule((_gate((0,)), measure_q5, _gate((0,))), dims, limits)) == 3
+    assert targets == [(0, 1, 2), (3, 4, 5), (6,)]
+    assert len(_schedule(layers, dims, replace(limits, max_dim=2))) == 7
+
+
+def test_only_disjoint_gates_can_cross_an_entangling_gate(monkeypatch):
+    # X(0) can join the first block across CX(1, 2). The final CX(0, 1)
+    # depends on both blocks and must execute after CX(1, 2).
+    limits = replace(FORCED, max_dim=4)
+    record = _record(monkeypatch, _force_limits(monkeypatch, "SV", "numpy", limits))
+    program = fq.Program(3)
+    program.add(ops.H, 0)
+    program.add(ops.CX, (0, 1))
+    program.add(ops.CX, (1, 2))
+    program.add(ops.X, 0)
+    program.add(ops.CX, (0, 1))
+    expected = _final_state(program, "SV", "numpy", fused=False)
+    actual = _final_state(program, "SV", "numpy", fused=True)
+    assert len(record.prepared[-1]) == 3
+    np.testing.assert_allclose(actual, expected, atol=1e-12)
 
 
 def _fused(*gates):
@@ -837,7 +860,7 @@ def test_sweep_fuses_fixed_gates_and_preserves_each_entry(monkeypatch, runtime):
 def test_compiled_shot_sweep_updates_merged_and_conditioned_gates(monkeypatch):
     # A fixed prefix shifts the varying gates. Two angles then contribute
     # to one product, while the gate after measurement stays independent.
-    limits = replace(FORCED, min_size=4 * 32)
+    limits = replace(FORCED, min_size=4 * 32, max_dim=2)
     record = _record(monkeypatch, _force_limits(monkeypatch, "SV", "numba", limits))
     theta = fq.Parameter("theta")
     phi = fq.Parameter("phi")
@@ -846,6 +869,7 @@ def test_compiled_shot_sweep_updates_merged_and_conditioned_gates(monkeypatch):
     program.add(ops.H, 0)
     program.measure(0, 0)
     program.add(ops.RX(theta), 1)
+    program.add(ops.X, 0)
     program.add(ops.RX(phi), 1)
     program.measure(1, 1)
     program.add(ops.RY(theta), 0, condition=(1, 1))
@@ -861,8 +885,30 @@ def test_compiled_shot_sweep_updates_merged_and_conditioned_gates(monkeypatch):
         )
         .result()
     )
-    assert len(record.prepared[0]) < len(record.executed[0])
-    assert [row.get_counts() for row in rows] == [{"00": 32}, {"01": 32}, {"11": 32}]
+    assert len(record.prepared[0]) == len(record.executed[0]) - 2
+    assert [row.get_counts() for row in rows] == [{"10": 32}, {"11": 32}, {"01": 32}]
+
+
+def test_regrouping_keeps_fixed_sweep_products_reusable(monkeypatch):
+    limits = replace(FORCED, max_dim=2)
+    record = _record(monkeypatch, _force_limits(monkeypatch, "SV", "numpy", limits))
+    theta = fq.Parameter("theta")
+    program = fq.Program(2)
+    program.add(ops.X, 0)
+    program.add(ops.H, 1)
+    program.add(ops.X, 0)
+    program.add(ops.H, 1)
+    program.add(ops.RY(theta), 1)
+    rows = (
+        Simulator("SV", runtime="numpy")
+        .run_sweep(program, {theta: [0.0, np.pi]}, execution_config={"fusion": True})
+        .result()
+    )
+    # Both pairs of Hadamards and bit flips are fixed across the sweep.
+    first, second = record.prepared
+    assert len(first) == 3 and first[0] is second[0] and first[1] is second[1]
+    np.testing.assert_allclose(rows[0].get_statevector(), [1, 0, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(rows[1].get_statevector(), [0, 1, 0, 0], atol=1e-12)
 
 
 @pytest.mark.parametrize("method", ["density_matrix", "superop"])

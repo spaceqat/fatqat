@@ -165,7 +165,7 @@ class _TrajectoryCapabilities:
 
 @dataclass(frozen=True, slots=True)
 class _GateFusionLimits:
-    """Engine-declared bounds for merging adjacent gate steps into one matrix.
+    """Engine-declared bounds for merging compatible gate steps into one matrix.
 
     Engines and tests build these values directly, so fields are not
     validated.
@@ -198,7 +198,7 @@ class _KernelCapabilities:
     # Runtime thread-pool ceiling, independent of the caller's active mask.
     # Current Numba kernel and compiled-shot execution share this pool.
     thread_capacity: int
-    # Plan materialization can combine compatible adjacent operations.
+    # Plan materialization can combine compatible operations.
     # This does not enable or disable compiled multi-shot execution.
     supports_fusion: bool
     # Bounds on gate runs, independent of gate/channel composition.

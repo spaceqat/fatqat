@@ -128,10 +128,13 @@ Repeated shots that each evolve a new trajectory can share that matrix.
 In a parameter sweep, gates with fixed angles can share a product across
 rows, while each row still uses its own parameter values.
 
-Fusion follows program order. If independent rotations can be written in
-either order, grouping them by qubit keeps the combined matrix small.
-For example, place both rotations on qubit 0 together before moving to
-qubit 1. Preserve the order of gates that depend on one another.
+You can keep rotations organized in layers. For example, in the sequence
+`RY(0.2)` on qubit 0, `X` on qubit 1, then `RX(0.4)` on qubit 0,
+the state simulator can combine the two rotations because `X` acts on
+a different qubit. Replacing `X` with a `CX` on both qubits makes the
+order matter. The simulator preserves each qubit's gate order and never
+moves a gate across a measurement, reset, noise channel, classical condition
+or custom operation callback.
 
 Building a wider matrix costs time and can make each application more
 expensive. Fusion is off by default, and the simulator can skip it even

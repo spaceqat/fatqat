@@ -1,8 +1,8 @@
-"""Schedule adjacent operations once per execution, before numerical packing.
+"""Schedule gate and channel products once per execution, before numerical packing.
 
-Scheduling uses only step metadata, so binding a parameter cannot change the
-partition. Fixed products survive across sweep rows. A varying product gets
-one output position even when several of its gates depend on parameters.
+Scheduling uses the lowered steps, including which gates depend on parameters.
+Every sweep row uses the same partition and shares fixed products. A varying
+product gets one output position even when several gates contribute to it.
 The compiled operator kernels can further combine their numerical payloads.
 """
 
@@ -27,7 +27,8 @@ from ..numerics._gate_matrices import _DENSE, _KERNEL_SPECS, _embed_dense
 class FusionPlan:
     """One schedule and the output positions to rebuild after each binding."""
 
-    blocks: tuple[range, ...]
+    # Each block lists source positions in order, possibly with gaps.
+    blocks: tuple[tuple[int, ...], ...]
     varying: tuple[int, ...]
 
     def apply_fixed(
@@ -91,6 +92,20 @@ def prepare(
     return FusionPlan(blocks, varying)
 
 
+@dataclass(slots=True, eq=False)
+class _GateBlock:
+    """A mutable group of source indices during the scheduling scan."""
+
+    indices: list[int]
+    targets: frozenset[int]
+    dense: bool
+    varying: bool
+
+    def contiguous_with(self, index: int) -> bool:
+        """Whether this block and the next step have no gaps in source order."""
+        return self.indices[0] + len(self.indices) == index
+
+
 def schedule(
     plan: Sequence[ResolvedStep],
     system_dims: Sequence[int],
@@ -99,26 +114,26 @@ def schedule(
     fuse_channels: bool = False,
     repetitions: int = 1,
     fixed_only: bool = False,
-) -> tuple[range, ...]:
-    """Partition a lowered plan into consecutive blocks in execution order.
+) -> tuple[tuple[int, ...], ...]:
+    """Group compatible gates while preserving the order on each subsystem.
 
-    Reserve eligible gate/channel pairs before growing gate runs. This keeps
-    the gate's original target order and avoids widening a Kraus channel.
-    Gates otherwise merge within the engine's width, structure and cost
-    limits. Every other step closes the open block, even on disjoint targets.
+    A gate can join a previous block if that block was the last to touch
+    every target. This moves the gate only across disjoint operations and
+    never widens an earlier block. Only the trailing block can grow wider.
+    Non-gate steps, conditions, and reserved gate/channel pairs clear all
+    dependencies. Kernel-bound formula slots also stay separate.
     """
     merge_gates = (
         limits is not None and prod(system_dims) * repetitions >= limits.min_size
     )
     if not merge_gates and not fuse_channels:
-        return tuple(range(i, i + 1) for i in range(len(plan)))
+        return tuple((i,) for i in range(len(plan)))
     cost = (
         dict(limits.cost_by_dim) if limits and limits.cost_by_dim is not None else None
     )
-    blocks: list[range] = []
-    start: int | None = None
-    union: frozenset[int] = frozenset()
-    dense = False
+    blocks: list[list[int]] = []
+    latest: dict[int, _GateBlock] = {}
+    trailing: _GateBlock | None = None
     index = 0
     while index < len(plan):
         step = plan[index]
@@ -128,40 +143,60 @@ def schedule(
             and _is_channel_pair(step, plan[index + 1], system_dims, limits, fixed_only)
         )
         if pair or not merge_gates or not _is_gate(step, fixed_only):
-            if start is not None:
-                blocks.append(range(start, index))
-                start = None
-            stop = index + (2 if pair else 1)
-            blocks.append(range(index, stop))
-            index = stop
+            latest.clear()
+            trailing = None
+            blocks.append([index, index + 1] if pair else [index])
+            index += 2 if pair else 1
             continue
+
         assert limits is not None
         targets = frozenset(step.target_indices)
-        step_dense = not limits.structure_aware or _structure(step) == _DENSE
-        if start is not None:
-            merged = union | targets
-            if dense == step_dense and _worth_merging(
-                union,
+        dense = not limits.structure_aware or _structure(step) == _DENSE
+        varying = isinstance(step, ApplyParametricMatrixStep)
+        # At most one earlier block can own every target. If it cannot
+        # absorb this gate, the ordinary adjacent merge is still available.
+        previous = latest.get(step.target_indices[0]) if targets else None
+        candidates = (trailing,)
+        if (
+            previous is not None
+            and previous is not trailing
+            and all(latest.get(t) is previous for t in step.target_indices[1:])
+        ):
+            candidates = (previous, trailing)
+
+        for block in candidates:
+            if block is None or block.dense != dense:
+                continue
+            # Even the trailing block can have gaps. Mixing fixed and varying
+            # gates across a gap could rebuild a long product on every row.
+            if block.varying != varying and not block.contiguous_with(index):
+                continue
+            merged = block.targets | targets
+            if not _worth_merging(
+                block.targets,
                 targets,
                 merged,
                 system_dims,
                 limits.max_dim,
                 cost if dense else None,
             ):
-                union = merged
-                index += 1
                 continue
-            blocks.append(range(start, index))
-        start, union, dense = index, targets, step_dense
+            block.indices.append(index)
+            block.targets = merged
+            block.varying |= varying
+            break
+        else:
+            block = trailing = _GateBlock([index], targets, dense, varying)
+            blocks.append(block.indices)
+        for target in targets:
+            latest[target] = block
         index += 1
-    if start is not None:
-        blocks.append(range(start, len(plan)))
-    return tuple(blocks)
+    return tuple(tuple(block) for block in blocks)
 
 
 def fuse_blocks(
     plan: Sequence[ResolvedStep],
-    blocks: Sequence[range],
+    blocks: Sequence[Sequence[int]],
     system_dims: Sequence[int],
 ) -> tuple[ResolvedStep, ...]:
     """Replace each block of ``plan`` with one step.
@@ -252,13 +287,13 @@ def _worth_merging(
 
 
 def _fuse_block(
-    plan: Sequence[ResolvedStep], block: range, system_dims: Sequence[int]
+    plan: Sequence[ResolvedStep], block: Sequence[int], system_dims: Sequence[int]
 ) -> ResolvedStep:
     """Compose a scheduled block with later operations on the left."""
-    first = plan[block.start]
+    first = plan[block[0]]
     if len(block) == 1:
         return first
-    last = plan[block.stop - 1]
+    last = plan[block[-1]]
     if isinstance(last, ApplyChannelStep):
         # K (M rho M†) K† = (K M) rho (K M)† for every Kraus operator K.
         assert isinstance(first, ApplyMatrixStep) and len(block) == 2
@@ -266,7 +301,7 @@ def _fuse_block(
             kraus_ops=tuple(kraus @ first.matrix for kraus in last.kraus_ops),
             target_indices=last.target_indices,
         )
-    gates = cast("Sequence[ApplyMatrixStep]", plan[block.start : block.stop])
+    gates = cast("list[ApplyMatrixStep]", [plan[i] for i in block])
     union = tuple(sorted({target for gate in gates for target in gate.target_indices}))
     product = None
     for gate in gates:
