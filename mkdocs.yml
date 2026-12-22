@@ -178,6 +178,7 @@ nav:
       - Circuits and entanglement:
           - Eight-atom GHZ: tutorials/atom-array-ghz8.md
           - Qutrit-assisted Toffoli: tutorials/qutrit-assisted-toffoli.md
+          - Zoned neutral-atom processor: tutorials/zoned-atom-processor.md
       - Error correction:
           - Atom loss in repetition codes: tutorials/atom-loss-erasure.md
           - Surface-code memory: tutorials/surface-code-memory.md
