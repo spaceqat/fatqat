@@ -948,7 +948,9 @@ def test_noisy_parametric_gate_uses_each_sweep_value(method):
 DEFAULT_LIMITS = {
     ("SV", "numpy"): _GateFusionLimits(2**20, max_dim=8, structure_aware=False),
     ("DM", "numpy"): _GateFusionLimits(2**8, max_dim=8, structure_aware=False),
-    ("SV", "numba"): _GateFusionLimits(2**21, max_dim=8, structure_aware=True),
+    ("SV", "numba"): _GateFusionLimits(
+        2**16, max_dim=8, structure_aware=True, min_size_to_widen_dense=2**21
+    ),
     ("DM", "numba"): _GateFusionLimits(
         2**7,
         max_dim=4,
@@ -966,6 +968,16 @@ def test_state_engines_declare_calibrated_default_limits(method, runtime):
     # `fusion=True` either unreachable or a silent no-op.
     assert kernels.supports_fusion is True
     assert kernels.gate_fusion == DEFAULT_LIMITS[(method, runtime)]
+
+
+def test_numba_statevector_delays_widening_dense_gates_only():
+    limits = Simulator("SV", runtime="numba")._engine.capabilities.kernels.gate_fusion
+    plan = (_gate((0,), Key.RY), _gate((1,), Key.RY), _gate((0,), Key.RZ))
+    assert schedule(plan, (2,) * 15, limits) is None
+    assert _schedule(plan, (2,) * 16, limits) == ((0, 2), (1,))
+    assert _schedule(plan, (2,) * 21, limits) == ((0, 1), (2,))
+    phases = (_gate((0,), Key.RZ), _gate((1,), Key.RZ))
+    assert _schedule(phases, (2,) * 16, limits) == ((0, 1),)
 
 
 @pytest.mark.parametrize(("method", "qubits"), [("SV", 20), ("DM", 8)])

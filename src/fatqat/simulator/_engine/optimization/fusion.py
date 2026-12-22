@@ -82,7 +82,7 @@ def prepare(
         repetitions=repetitions,
         fixed_only=fixed_only,
     )
-    if len(blocks) == len(plan):
+    if blocks is None or len(blocks) == len(plan):
         return None
     varying = tuple(
         index
@@ -114,8 +114,11 @@ def schedule(
     fuse_channels: bool = False,
     repetitions: int = 1,
     fixed_only: bool = False,
-) -> tuple[tuple[int, ...], ...]:
+) -> tuple[tuple[int, ...], ...] | None:
     """Group compatible gates while preserving the order on each subsystem.
+
+    Return ``None`` when no pass is enabled at this size, without building
+    a singleton block for every step.
 
     A gate can join a previous block if that block was the last to touch
     every target. This moves the gate only across disjoint operations and
@@ -123,11 +126,10 @@ def schedule(
     Non-gate steps, conditions, and reserved gate/channel pairs clear all
     dependencies. Kernel-bound formula slots also stay separate.
     """
-    merge_gates = (
-        limits is not None and prod(system_dims) * repetitions >= limits.min_size
-    )
+    size = prod(system_dims) * repetitions
+    merge_gates = limits is not None and size >= limits.min_size
     if not merge_gates and not fuse_channels:
-        return tuple((i,) for i in range(len(plan)))
+        return None
     cost = (
         dict(limits.cost_by_dim) if limits and limits.cost_by_dim is not None else None
     )
@@ -165,7 +167,12 @@ def schedule(
             candidates = (previous, trailing)
 
         for block in candidates:
-            if block is None or (block.dense != dense and block.targets != targets):
+            if block is None:
+                continue
+            if block.targets != targets and (
+                block.dense != dense
+                or (dense and size < limits.min_size_to_widen_dense)
+            ):
                 continue
             # Even the trailing block can have gaps. Mixing fixed and varying
             # gates across a gap could rebuild a long product on every row.

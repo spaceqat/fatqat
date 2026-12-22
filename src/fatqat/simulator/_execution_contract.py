@@ -180,12 +180,15 @@ class _GateFusionLimits:
             must be strictly cheaper than applying both parts, and a missing
             dimension blocks the merge. With structure awareness, diagonal
             and permutation passes have constant cost and bypass this table.
+        min_size_to_widen_dense: Below this effective size, dense gates can
+            merge only on identical targets. Structured gates can still widen.
     """
 
     min_size: int
     max_dim: int
     structure_aware: bool
     cost_by_dim: tuple[tuple[int, float], ...] | None = None
+    min_size_to_widen_dense: int = 0
 
 
 @dataclass(frozen=True, slots=True)

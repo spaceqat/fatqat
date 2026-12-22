@@ -221,8 +221,13 @@ class NumbaSVEngine(_NdarrayEngine):
             supports_kernel_threads=True,
             thread_capacity=_MAX_THREADS,
             supports_fusion=True,
+            # Repeated rotations save a pass without increasing the number
+            # of multiplies per amplitude. Wider dense products need more work.
             gate_fusion=_GateFusionLimits(
-                min_size=2**21, max_dim=8, structure_aware=True
+                min_size=2**16,
+                max_dim=8,
+                structure_aware=True,
+                min_size_to_widen_dense=2**21,
             ),
         ),
         supports_process_shots=True,
