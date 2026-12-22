@@ -945,7 +945,7 @@ def test_noisy_parametric_gate_uses_each_sweep_value(method):
 
 DEFAULT_LIMITS = {
     ("SV", "numpy"): _GateFusionLimits(2**20, max_dim=8, structure_aware=False),
-    ("DM", "numpy"): _GateFusionLimits(2**10, max_dim=8, structure_aware=False),
+    ("DM", "numpy"): _GateFusionLimits(2**8, max_dim=8, structure_aware=False),
     ("SV", "numba"): _GateFusionLimits(2**21, max_dim=8, structure_aware=True),
     ("DM", "numba"): _GateFusionLimits(
         2**7,
@@ -966,18 +966,18 @@ def test_state_engines_declare_calibrated_default_limits(method, runtime):
     assert kernels.gate_fusion == DEFAULT_LIMITS[(method, runtime)]
 
 
-def test_default_minimum_size_decides_fusion_on_numpy_statevector(monkeypatch):
-    # Calibration found a gain from 20 qubits upward and a loss below.
-    record = _record(monkeypatch, _engine_class("SV", "numpy"))
+@pytest.mark.parametrize(("method", "qubits"), [("SV", 20), ("DM", 8)])
+def test_numpy_default_minimum_size_decides_fusion(monkeypatch, method, qubits):
+    record = _record(monkeypatch, _engine_class(method, "numpy"))
 
-    _final_state(_brick(20, 1), "SV", "numpy", fused=True)
-    _final_state(_brick(19, 1), "SV", "numpy", fused=True)
+    _final_state(_brick(qubits, 1), method, "numpy", fused=True)
+    _final_state(_brick(qubits - 1, 1), method, "numpy", fused=True)
     at_size, below = record.prepared
     at_size_input, below_input = record.executed
 
     assert _matrix_count(at_size) < _matrix_count(at_size_input)
     # Without the size threshold the smaller plan would merge.
-    assert len(schedule(below_input, (2,) * 19, FORCED)) < len(below_input)
+    assert len(schedule(below_input, (2,) * (qubits - 1), FORCED)) < len(below_input)
     assert _same_steps(below, below_input)
 
 
