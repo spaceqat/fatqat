@@ -279,6 +279,14 @@ def _assert_clean_parking_trace(trace):
             for atom in inst["qs"]:
                 assert atom not in active
                 active.add(atom)
+            active_xs = [positions[atom][0] for atom in active]
+            active_ys = [positions[atom][1] for atom in active]
+            for atom, (sx, sy) in positions.items():
+                if atom in active:
+                    continue
+                on_active_x = any(abs(sx - ax) <= 1e-9 for ax in active_xs)
+                on_active_y = any(abs(sy - ay) <= 1e-9 for ay in active_ys)
+                assert not (on_active_x and on_active_y)
             continue
         if kind == "Deactivate":
             for atom in inst["qs"]:
@@ -350,6 +358,62 @@ def test_internal_compile_routes_around_stationary_atoms(initial_mapping, gate_s
     _assert_clean_parking_trace(trace)
     (gate,) = (inst for inst in trace.instructions if inst["type"] == "2qGate")
     assert [(loc["x"], loc["y"]) for loc in gate["locs"]] == list(gate_sites)
+
+
+def test_internal_compile_avoids_unintended_activation_with_float_coords():
+    # Two storage rows share x = 0.3 vs 0.1 + 0.2 within collision tolerance.
+    arch = load_architecture("default")
+    arch["storage_zones"][0]["slms"] = [
+        {
+            "location": [x, y],
+            "site_seperation": [6, 6],
+            "r": 1,
+            "c": 2,
+        }
+        for x, y in [(0.3, 0), (0.1 + 0.2, 6)]
+    ]
+    trace = compile_interactions(
+        (ZapInteraction("a", (3, 2)), ZapInteraction("b", (1, 0))),
+        arch,
+        atom_count=4,
+    )
+    _assert_clean_parking_trace(trace)
+
+    # Directly exercise parking when a stationary atom sits on a floating-point
+    # column (3 * 2.1 vs 6.3) or row (0.1 + 0.2 vs 0.3) AOD intersection.
+    column_arch = load_architecture("default")
+    column_arch["storage_zones"][0]["slms"] = [
+        {"location": [0.3, 0], "site_seperation": [6, 6], "r": 1, "c": 1},
+        {"location": [3 * 2.1, 0], "site_seperation": [6, 6], "r": 1, "c": 2},
+        {"location": [0.3, 6], "site_seperation": [6, 6], "r": 1, "c": 3},
+    ]
+    column_arch["entanglement_zones"][0]["slms"] = [
+        {"location": [0, 52], "site_seperation": [4, 6], "r": 2, "c": 2},
+    ]
+    column_trace = compile_interactions(
+        (ZapInteraction("a", (2, 3)), ZapInteraction("b", (0, 1))),
+        column_arch,
+        atom_count=6,
+    )
+    _assert_clean_parking_trace(column_trace)
+    assert any(inst["type"] == "Park" for inst in column_trace.instructions)
+
+    row_arch = load_architecture("default")
+    row_arch["storage_zones"][0]["slms"] = [
+        {"location": [0, 0.3], "site_seperation": [6, 6], "r": 2, "c": 1},
+        {"location": [6, 0.1 + 0.2], "site_seperation": [6, 6], "r": 2, "c": 1},
+        {"location": [12, 0.1 + 0.2], "site_seperation": [6, 6], "r": 2, "c": 1},
+    ]
+    row_arch["entanglement_zones"][0]["slms"] = [
+        {"location": [0, 52], "site_seperation": [4, 6], "r": 2, "c": 2},
+    ]
+    row_trace = compile_interactions(
+        (ZapInteraction("a", (4, 5)), ZapInteraction("b", (0, 1))),
+        row_arch,
+        atom_count=6,
+    )
+    _assert_clean_parking_trace(row_trace)
+    assert any(inst["type"] == "Park" for inst in row_trace.instructions)
 
 
 def test_internal_compile_normalizes_integral_float_parking_dist():

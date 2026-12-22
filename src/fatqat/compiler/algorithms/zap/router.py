@@ -26,6 +26,7 @@ conflicts and stationary-atom collisions before emitting instructions:
 
 import math
 import warnings
+from collections.abc import Collection
 from copy import deepcopy
 from itertools import combinations
 
@@ -34,11 +35,47 @@ from .placer import Placer
 _PATH_COLLISION_TOL = 1e-9
 
 
-def _is_blocked_x(candidate: float | int, blocked_xs: set[float | int]) -> bool:
+def _coords_close(a: float | int, b: float | int) -> bool:
+    """Return whether two 1D coordinates coincide within ``_PATH_COLLISION_TOL``."""
+    return abs(a - b) <= _PATH_COLLISION_TOL
+
+
+def _group_close_coords(
+    values,
+) -> tuple[list[float | int], dict[float | int, float | int]]:
+    """Cluster 1D coordinates within ``_PATH_COLLISION_TOL`` into canonical values."""
+    canonical: list[float | int] = []
+    mapping: dict[float | int, float | int] = {}
+    for value in sorted(set(values)):
+        if canonical and _coords_close(value, canonical[-1]):
+            mapping[value] = canonical[-1]
+        else:
+            canonical.append(value)
+            mapping[value] = value
+    return canonical, mapping
+
+
+def _is_blocked_x(candidate: float | int, blocked_xs: Collection[float | int]) -> bool:
     """Return whether ``candidate`` coincides with a blocked column within tolerance."""
     return candidate in blocked_xs or any(
-        abs(candidate - blocked) <= _PATH_COLLISION_TOL for blocked in blocked_xs
+        _coords_close(candidate, blocked) for blocked in blocked_xs
     )
+
+
+def _axes_compatible(
+    start_a: float | int,
+    end_a: float | int,
+    start_b: float | int,
+    end_b: float | int,
+) -> bool:
+    """Return whether two 1D moves preserve AOD grouping and order within tolerance."""
+    same_start = _coords_close(start_a, start_b)
+    same_end = _coords_close(end_a, end_b)
+    if same_start != same_end:
+        return False
+    if not same_start and (start_a < start_b) != (end_a < end_b):
+        return False
+    return True
 
 
 def _assign_parking_run(
@@ -54,7 +91,8 @@ def _assign_parking_run(
 
     Each column ``x`` in ``run`` must shift by a multiple of ``parking_dist``,
     stay within ``(left, right)`` and its row-obstacle ``bounds[x]``, avoid
-    ``blocked_xs``, and preserve strict left-to-right column order.
+    ``blocked_xs``, and preserve strict left-to-right column order (all checked
+    with ``_PATH_COLLISION_TOL``).
 
     A backward pass first reserves the rightmost feasible target ``latest[i]``
     for every column so later columns still have room. A forward pass then
@@ -71,11 +109,13 @@ def _assign_parking_run(
             continue
         # Largest lattice offset strictly below the bound.
         first_step = -int((x - upper) // parking_dist) - 1
-        for step in range(first_step, first_step - len(blocked_xs) - 2, -1):
+        for step in range(first_step, first_step - len(blocked_xs) - 3, -1):
             candidate = x + step * parking_dist
-            if candidate <= max(left, lower_bound):
+            if candidate <= max(left, lower_bound) + _PATH_COLLISION_TOL:
                 return None
-            if candidate < upper and not _is_blocked_x(candidate, blocked_xs):
+            if candidate < upper - _PATH_COLLISION_TOL and not _is_blocked_x(
+                candidate, blocked_xs
+            ):
                 break
         else:
             return None
@@ -99,17 +139,23 @@ def _nearest_parking_x(x, lower, upper, blocked_xs, parking_dist, direction):
     """Pick the nearest unblocked lattice point ``x + k * parking_dist`` in ``(lower, upper]``.
 
     Tries ``+direction`` before ``-direction`` at each step distance. Scanning
-    ``len(blocked_xs) + 2`` steps past ``first_step`` guarantees finding an open
-    slot whenever one exists in the interval.
+    ``len(blocked_xs) + 3`` steps past ``first_step`` guarantees finding an open
+    slot whenever one exists in the interval, even if the boundary step falls
+    within ``_PATH_COLLISION_TOL`` of ``lower``.
     """
-    if x >= upper:
+    if x >= upper - _PATH_COLLISION_TOL:
         return upper
 
-    first_step = int((lower - x) // parking_dist) + 1 if x <= lower else 0
-    for step in range(first_step, first_step + len(blocked_xs) + 2):
+    first_step = (
+        int((lower - x) // parking_dist) + 1 if x <= lower + _PATH_COLLISION_TOL else 0
+    )
+    for step in range(first_step, first_step + len(blocked_xs) + 3):
         for sign in (direction, -direction):
             candidate = x + sign * step * parking_dist
-            if lower < candidate <= upper and not _is_blocked_x(candidate, blocked_xs):
+            if (
+                lower + _PATH_COLLISION_TOL < candidate <= upper + _PATH_COLLISION_TOL
+                and not _is_blocked_x(candidate, blocked_xs)
+            ):
                 return candidate
     return None
 
@@ -124,12 +170,14 @@ def _choose_parking_columns(
 ) -> dict[float | int, float | int] | None:
     """Compute order-preserving x-shifts for blocked AOD columns, or ``None`` if impossible.
 
-    Groups columns in ``moving`` into maximal contiguous runs bounded by their
-    unmoved neighbors in ``all_aod_xs``. If a run cannot fit between those
-    neighbors, the adjacent unmoved column(s) are absorbed into ``moving`` and
-    planning retries until all runs fit or the entire column set fails.
+    Expects ``all_aod_xs`` to be sorted canonical column coordinates (already
+    clustered within ``_PATH_COLLISION_TOL``). Groups columns in ``moving``
+    into maximal contiguous runs bounded by their unmoved neighbors in
+    ``all_aod_xs``. If a run cannot fit between those neighbors, the adjacent
+    unmoved column(s) are absorbed into ``moving`` and planning retries until
+    all runs fit or the entire column set fails.
     """
-    moving = {x for x in all_aod_xs if x in blocked_xs}
+    moving = {x for x in all_aod_xs if _is_blocked_x(x, blocked_xs)}
     if not moving:
         return {}
 
@@ -162,7 +210,7 @@ def _choose_parking_columns(
                 expanded = True
                 break
             for x, nx in zip(run, assigned, strict=True):
-                if nx != x:
+                if not _coords_close(nx, x):
                     mapping[x] = nx
             i = j
         if not expanded:
@@ -569,28 +617,39 @@ class Router:
         exists for ``direction``.
         """
         aod_set = set(aod_qubits)
-        all_aod_xs = sorted({self.current_mapping[q][0] for q in aod_qubits})
-        activate_ys = {self.current_mapping[q][1] for q in aod_qubits}
-        stationary_by_row = {y: [] for y in activate_ys}
+        all_aod_xs, col_of_x = _group_close_coords(
+            self.current_mapping[q][0] for q in aod_qubits
+        )
+        activate_ys, row_of_y = _group_close_coords(
+            self.current_mapping[q][1] for q in aod_qubits
+        )
+        stationary_by_row: dict[float | int, list[float | int]] = {
+            y: [] for y in activate_ys
+        }
         for q, (x, y) in enumerate(self.current_mapping):
-            if q not in aod_set and y in activate_ys:
-                stationary_by_row[y].append(x)
+            if q in aod_set:
+                continue
+            for active_y in activate_ys:
+                if _coords_close(y, active_y):
+                    stationary_by_row[active_y].append(x)
         blocked_xs = {x for row in stationary_by_row.values() for x in row}
         begin = self.current_mapping.copy()
-        if blocked_xs.isdisjoint(all_aod_xs):
+        if not any(_is_blocked_x(x, blocked_xs) for x in all_aod_xs):
             return begin
 
         # Every atom on a column must stop before the first obstacle in its row.
         bounds = {}
         for q in aod_qubits:
             x, y = self.current_mapping[q]
-            left, right = bounds.get(x, (-math.inf, math.inf))
-            for obstacle_x in stationary_by_row[y]:
-                if obstacle_x < x:
+            col = col_of_x[x]
+            row = row_of_y[y]
+            left, right = bounds.get(col, (-math.inf, math.inf))
+            for obstacle_x in stationary_by_row[row]:
+                if obstacle_x < col - _PATH_COLLISION_TOL:
                     left = max(left, obstacle_x)
-                elif obstacle_x > x:
+                elif obstacle_x > col + _PATH_COLLISION_TOL:
                     right = min(right, obstacle_x)
-            bounds[x] = left, right
+            bounds[col] = left, right
 
         park_x = _choose_parking_columns(
             all_aod_xs,
@@ -602,13 +661,19 @@ class Router:
         if park_x is None:
             return None
 
-        parking_qs = [q for q in aod_qubits if self.current_mapping[q][0] in park_x]
-        parking_ys = {self.current_mapping[q][1] for q in parking_qs}
-        if any(not park_x.keys().isdisjoint(stationary_by_row[y]) for y in parking_ys):
+        parking_qs = [
+            q for q in aod_qubits if col_of_x[self.current_mapping[q][0]] in park_x
+        ]
+        parking_rows = {row_of_y[self.current_mapping[q][1]] for q in parking_qs}
+        if any(
+            _is_blocked_x(col, stationary_by_row[row])
+            for row in parking_rows
+            for col in park_x
+        ):
             return None
         for q in parking_qs:
             x, y = self.current_mapping[q]
-            begin[q] = park_x[x], y
+            begin[q] = park_x[col_of_x[x]], y
         if not self._batch_move_is_clear(parking_qs, self.current_mapping, begin):
             return None
         return begin
@@ -634,9 +699,9 @@ class Router:
             target_x, target_y = self.final_mapping[q]
             if _path_is_clear(begin[q], self.final_mapping[q], stationary):
                 end[q] = self.final_mapping[q]
-            elif start_x == target_x:
+            elif _coords_close(start_x, target_x):
                 end[q] = start_x + offset, start_y
-            elif start_y == target_y:
+            elif _coords_close(start_y, target_y):
                 end[q] = start_x, start_y + offset
             else:
                 end[q] = target_x + offset, target_y
@@ -698,35 +763,14 @@ class Router:
         raise ValueError(f"No collision-free ZAP path for atom {q}")
 
     def compatible_2D(self, a, b):
+        """Check if two move vectors ``(start_x, end_x, start_y, end_y)`` are AOD-compatible.
+
+        Row and column equality uses ``_PATH_COLLISION_TOL`` so floating-point
+        rounding cannot split, merge, or cross AOD rows or columns.
         """
-        Check if two vectors are compatible when routing.
-
-        Args:
-            a (tuple): (start_x, end_x, start_y, end_y)
-            b (tuple): (start_x, end_x, start_y, end_y)
-
-        Returns:
-            bool: True if compatible, False otherwise.
-        """
-        if a[0] == b[0] and a[1] != b[1]:
-            return False
-        if a[1] == b[1] and a[0] != b[0]:
-            return False
-        if a[0] < b[0] and a[1] >= b[1]:
-            return False
-        if a[0] > b[0] and a[1] <= b[1]:
-            return False
-
-        if a[2] == b[2] and a[3] != b[3]:
-            return False
-        if a[3] == b[3] and a[2] != b[2]:
-            return False
-        if a[2] < b[2] and a[3] >= b[3]:
-            return False
-        if a[2] > b[2] and a[3] <= b[3]:
-            return False
-
-        return True
+        return _axes_compatible(a[0], a[1], b[0], b[1]) and _axes_compatible(
+            a[2], a[3], b[2], b[3]
+        )
 
     def find_maximal_independent_set(self, vectors):
         """Greedy independent set on a conflict graph of 2D move tuples ``(sx, tx, sy, ty)``."""
