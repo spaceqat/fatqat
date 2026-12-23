@@ -7,6 +7,7 @@ numerical modules manipulate the quantum buffer.
 """
 
 from collections.abc import Callable, Sequence
+from functools import cache
 from math import prod
 from typing import NamedTuple
 
@@ -302,6 +303,9 @@ def _compile_dynamic_plan(
     that never fires simply draws less).
     """
     strides = [prod(dims[:q]) for q in range(len(dims))]
+    # Dimensions and worker settings are fixed for this packing pass. Gates
+    # and channels on the same ordered targets can share read-only layouts.
+    layout_for = cache(build_apply_layout)
 
     step_kind: list[int] = []
     step_data: list[int] = []
@@ -349,7 +353,7 @@ def _compile_dynamic_plan(
 
     for step in plan:
         if isinstance(step, ApplyMatrixStep):
-            layout = build_apply_layout(step.target_indices)
+            layout = layout_for(step.target_indices)
             offsets, comp_strides, comp_dims, num_cosets, _ = layout
             # Shots apply each gate serially, as one range over every coset.
             order = _run_walk_order(layout, num_cosets)
@@ -398,9 +402,7 @@ def _compile_dynamic_plan(
             readout_entries.append((len(step.measured_indices), step.confusions))
             num_measurements += 1
         elif isinstance(step, ApplyChannelStep):
-            offsets, comp_strides, comp_dims, _, _ = build_apply_layout(
-                step.target_indices
-            )
+            offsets, comp_strides, comp_dims, _, _ = layout_for(step.target_indices)
             step_kind.append(3)
             step_data.append(len(channel_entries))
             add_condition(step.condition)
