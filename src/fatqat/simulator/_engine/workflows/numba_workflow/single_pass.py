@@ -35,6 +35,10 @@ from .trajectories import (
     _start_template,
 )
 
+# A parity phase assigns its two values to the equal and unequal bit pairs
+# of a new two-qubit diagonal. Positive strides scale an existing gate.
+_PARITY_PHASE = -1
+
 
 class _SVBatch(NamedTuple):
     """A packed plan plus the parametric gates the kernel fills per entry.
@@ -50,7 +54,7 @@ class _SVBatch(NamedTuple):
     column: np.ndarray  # (gates, 3) value-table column per field, -1 if constant
     constant: np.ndarray  # (gates, 3) value of each constant field
     levels: np.ndarray  # (gates, 2) subspace levels, (0, 1) otherwise
-    phase_stride: np.ndarray  # qubit stride for a phase folded into a prior gate
+    phase_stride: np.ndarray  # 0 for ordinary formulas, qubit stride or _PARITY_PHASE
     values: np.ndarray  # (entries, columns) parameter values, float64
 
 
@@ -165,7 +169,16 @@ def _pack_sv_batch(
         ):
             stride = _phase_stride(packed_step, packed[-1], dims, resolve_structure)
         if len(group) > 1 and isinstance(plan[first], ApplyMatrixStep):
-            packed_step = fuse_block(plan, group, dims)
+            if isinstance(plan[group[1]], ApplyParametricMatrixStep):
+                # A CX pair restores the input bits. Keep the phase on their XOR.
+                assert len(group) == 3
+                stride = _PARITY_PHASE
+                packed_step = ApplyMatrixStep(
+                    matrix=np.eye(4, dtype=complex),
+                    target_indices=packed_step.target_indices,
+                )
+            else:
+                packed_step = fuse_block(plan, group, dims)
         for i in group:
             step = plan[i]
             if not isinstance(step, ApplyParametricMatrixStep):
@@ -177,9 +190,9 @@ def _pack_sv_batch(
             formula, fields = _FORMULAS[key]
             column, constant = _formula_inputs(step, fields, columns, tables)
             levels = getattr(step.operation, "subspace", (0, 1))
-            slot = gate - 1 if stride else gate
+            slot = gate - 1 if stride > 0 else gate
             rows.append((slot, formula, column, constant, levels, stride))
-        if stride:
+        if stride > 0:
             continue
         packed.append(packed_step)
         if isinstance(packed_step, ApplyMatrixStep):
@@ -296,6 +309,11 @@ def _run_sv_batch(
                 pg_levels[p, 1],
                 factor if compose or stride else matrix,
             )
+            if stride == _PARITY_PHASE:
+                offset = ap_off_ptr[gate]
+                gate_values[offset] = gate_values[offset + 3] = factor[0, 0]
+                gate_values[offset + 1] = gate_values[offset + 2] = factor[1, 1]
+                continue
             if stride:
                 offset = ap_off_ptr[gate]
                 for r in range(offset, offset + d):

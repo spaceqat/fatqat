@@ -17,10 +17,11 @@ from ...._backends.steps import (
     ApplyChannelStep,
     ApplyMatrixStep,
     ApplyParametricMatrixStep,
+    BuiltinKernelKey,
     ResolvedStep,
 )
 from ..._execution_contract import _GateFusionLimits, _KernelCapabilities
-from ..numerics._gate_matrices import _DENSE, _KERNEL_SPECS, _embed_dense
+from ..numerics._gate_matrices import _DENSE, _DIAGONAL, _KERNEL_SPECS, _embed_dense
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,13 +115,16 @@ def schedule(
 
     With ``formula_max_dim``, the kernel binds formulas in separate blocks
     up to that dimension. Their products save packing work even below the
-    threshold for fixed gates.
+    threshold for fixed gates. A qubit phase enclosed by matching CX gates
+    keeps its two values and applies them to the parity of the pair.
     """
     size = prod(system_dims) * repetitions
     merge_gates = limits is not None and size >= limits.min_size
     merge_formulas = limits is not None and formula_max_dim is not None
-    if not (merge_gates or merge_formulas or fuse_channels):
-        return None
+    if not merge_gates and not fuse_channels:
+        # A qudit-only sweep cannot use a qubit formula kernel.
+        if not merge_formulas or all(dim > formula_max_dim for dim in system_dims):
+            return None
     cost = (
         dict(limits.cost_by_dim) if limits and limits.cost_by_dim is not None else None
     )
@@ -130,18 +134,26 @@ def schedule(
     index = 0
     while index < len(plan):
         step = plan[index]
-        pair = (
+        span = 1
+        if (
             fuse_channels
             and index + 1 < len(plan)
             and _is_channel_pair(step, plan[index + 1], system_dims, limits)
-        )
+        ):
+            span = 2
+        elif (
+            merge_formulas
+            and index + 2 < len(plan)
+            and _is_parity_phase(step, plan[index + 1], plan[index + 2])
+        ):
+            span = 3
         varying = isinstance(step, ApplyParametricMatrixStep)
         formula = varying and merge_formulas
-        if pair or not (merge_gates or formula) or not _is_gate(step):
+        if span > 1 or not (merge_gates or formula) or not _is_gate(step):
             latest.clear()
             trailing = None
-            blocks.append([index, index + 1] if pair else [index])
-            index += 2 if pair else 1
+            blocks.append([index] if span == 1 else list(range(index, index + span)))
+            index += span
             continue
 
         assert limits is not None
@@ -225,6 +237,25 @@ def _is_gate(
     """Whether ``step`` is an unconditional matrix step that fusion may merge."""
     return isinstance(step, (ApplyMatrixStep, ApplyParametricMatrixStep)) and (
         step.condition is None
+    )
+
+
+def _is_parity_phase(
+    first: ResolvedStep, phase: ResolvedStep, last: ResolvedStep
+) -> bool:
+    """A CX pair around a phase on the target leaves only the parity phase."""
+    return (
+        isinstance(first, ApplyMatrixStep)
+        and first.kernel_key is BuiltinKernelKey.CX
+        and isinstance(phase, ApplyParametricMatrixStep)
+        and isinstance(last, ApplyMatrixStep)
+        and last.kernel_key is BuiltinKernelKey.CX
+        and first.condition is None
+        and phase.condition is None
+        and last.condition is None
+        and first.target_indices == last.target_indices
+        and phase.target_indices == first.target_indices[1:]
+        and _structure(phase) == _DIAGONAL
     )
 
 
