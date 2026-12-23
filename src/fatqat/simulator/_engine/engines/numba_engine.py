@@ -503,11 +503,10 @@ class NumbaSVEngine(_NdarrayEngine):
     ) -> Iterator[RawResult[np.ndarray]]:
         """Execute a parameter batch, packing compiled workflows only once.
 
-        Batch entries differ only in their parametric gate matrices, so the
-        policy is planned once from a placeholder plan. A single-pass batch
-        too small for threaded kernels, whose parametric gates all have
-        compiled formulas, binds and evolves its entries inside one compiled
-        call per chunk; the Python single-pass workflow samples each state.
+        Targets and conditions are shared across the batch, so one policy
+        applies to every row. Small single-pass batches with compiled
+        formulas bind and evolve their entries in one call per chunk.
+        The Python single-pass workflow samples each state.
         On the compiled trajectory workflow the first entry is packed as
         usual and later entries replace only their gate matrices. Other
         batches execute entry by entry. Results are yielded in batch order,

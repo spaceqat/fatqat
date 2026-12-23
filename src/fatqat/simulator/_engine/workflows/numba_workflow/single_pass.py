@@ -10,6 +10,7 @@ parallel. Sampling stays with the Python single-pass workflow.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import cache
 from math import prod
 from typing import NamedTuple
 
@@ -70,20 +71,25 @@ def _placeholder_plan(
 ) -> tuple[ResolvedStep, ...]:
     """Stand in for each parametric gate with an identity matrix step.
 
-    The placeholder keeps the gate's targets, condition, and kernel key
-    so packing can reserve space for the bound gate.
+    The same immutable placeholder can reserve several independent slots.
+    Each occurrence still gets its own formula fields and matrix storage.
     """
+
+    @cache
+    def placeholder(targets, condition, key):
+        return ApplyMatrixStep(
+            matrix=np.eye(prod(dims[i] for i in targets), dtype=complex),
+            target_indices=targets,
+            condition=condition,
+            kernel_key=key,
+        )
+
     return tuple(
         (
-            ApplyMatrixStep(
-                matrix=np.eye(
-                    prod(dims[i] for i in step.target_indices), dtype=complex
-                ),
-                target_indices=step.target_indices,
-                condition=step.condition,
-                kernel_key=step.implementation._kernel_key(
-                    step.operation, targets=step.targets
-                ),
+            placeholder(
+                step.target_indices,
+                step.condition,
+                step.implementation._kernel_key(step.operation, targets=step.targets),
             )
             if isinstance(step, ApplyParametricMatrixStep)
             else step
