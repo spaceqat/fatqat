@@ -707,6 +707,10 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     # A diagonal-only product after a two-qubit boundary uses a separate slot.
     program.add(ops.RZ(b), qubits[0])
     program.add(ops.Phase(c), qubits[0])
+    # The varying phase scales the output of a reversed controlled gate.
+    program.add(ops.CX, (qubits[1], qubits[0]))
+    program.add(ops.RZ(a), qubits[0])
+    program.add(ops.CX, (qubits[1], qubits[0]))
     program.add(ops.SubspaceRX(a, (0, 2)), qutrit[0])
     program.add(ops.SubspaceRY(b, (1, 2)), qutrit[0])
     program.add(ops.SubspaceRZ(c, (0, 1)), qutrit[0])
