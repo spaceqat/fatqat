@@ -251,7 +251,8 @@ class NumbaSVEngine(_NdarrayEngine):
         call and is sampled by the Python workflow; packing costs more than it
         saves for a single plan. Other requests use shared Python
         scheduling, including process replay and threading within kernels.
-        ``plan`` may hold parametric steps; it is judged as its placeholder plan.
+        Parametric steps already carry the targets and conditions needed
+        for scheduling. Only the single-pass kernel needs placeholders.
         """
         # Only exactly-registered built-in gates have compiled formulas.
         parametric = [
@@ -261,7 +262,6 @@ class NumbaSVEngine(_NdarrayEngine):
             step.implementation._batch_builder(step.operation) is not None
             for step in parametric
         )
-        plan = _placeholder_plan(plan, context.system_dims)
         execution_path = _select_execution_path(
             plan,
             quantum_capabilities=self.capabilities.quantum,

@@ -70,8 +70,8 @@ def _placeholder_plan(
 ) -> tuple[ResolvedStep, ...]:
     """Stand in for each parametric gate with an identity matrix step.
 
-    The placeholder keeps the gate's targets, condition, and kernel key, so
-    planning and packing read it as the bound gate.
+    The placeholder keeps the gate's targets, condition, and kernel key
+    so packing can reserve space for the bound gate.
     """
     return tuple(
         (

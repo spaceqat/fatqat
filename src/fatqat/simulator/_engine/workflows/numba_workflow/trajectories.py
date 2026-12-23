@@ -16,6 +16,7 @@ from numba import njit, prange
 from ....._backends.steps import (
     ApplyChannelStep,
     ApplyMatrixStep,
+    ApplyParametricMatrixStep,
     LossStep,
     MeasurementStep,
     PutStep,
@@ -66,8 +67,10 @@ class _NumbaTrajectoryExecution(NamedTuple):
 
 
 def _plan_compilable(plan: Sequence[ResolvedStep]) -> bool:
-    """Whether the compiled multi-shot kernel understands every plan step.
+    """Whether every step can be packed after parameter binding.
 
+    Host binding resolves custom matrix rules before trajectory packing.
+    Single-pass batches check for compiled formulas separately.
     The workflow supports matrix, channel, measurement (including readout
     confusion), reset, loss, and Put steps. It does not yet encode non-identity
     physical-to-reported measurement maps. An unsupported
@@ -84,6 +87,7 @@ def _plan_compilable(plan: Sequence[ResolvedStep]) -> bool:
             step,
             (
                 ApplyMatrixStep,
+                ApplyParametricMatrixStep,
                 ApplyChannelStep,
                 MeasurementStep,
                 ResetStep,
