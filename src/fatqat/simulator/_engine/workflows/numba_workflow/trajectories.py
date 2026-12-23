@@ -24,6 +24,7 @@ from ....._backends.steps import (
 )
 from .....noise.base import _sampled_unitary_branches
 from ._reporting import _report_digit_kernel
+from ._rng import _trajectory_uniforms
 from .._reporting import ERASURE_DIGIT
 from ...._execution_contract import (
     _RunContext,
@@ -556,13 +557,7 @@ def _execute_sv_trajectories(
     """Return classical shot rows from one compiled multi-shot call."""
     max_draws = compiled.max_draws
     shots = context.shots
-    uniforms = np.empty(shots * max_draws, dtype=np.float64)
-    for s, seed_sequence in enumerate(
-        np.random.SeedSequence(context.seed).spawn(shots)
-    ):
-        uniforms[s * max_draws : (s + 1) * max_draws] = np.random.default_rng(
-            seed_sequence
-        ).random(max_draws)
+    uniforms = _trajectory_uniforms(context.seed, shots, max_draws)
 
     state_size = prod(context.system_dims) if context.system_dims else 1
     start, custom_start, start_index = _start_template(
