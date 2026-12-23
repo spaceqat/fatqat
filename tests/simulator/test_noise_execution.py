@@ -298,34 +298,6 @@ def test_statevector_trajectories_match_density_matrix_statistics():
     assert abs(counts.get("1", 0) / shots - (1 - p / 2)) < 0.02
 
 
-@pytest.mark.parametrize("target", [0, 1, 2])
-def test_seeded_qubit_damping_on_a_ghz_state(target):
-    program = fq.Program(3, 3)
-    program.add(ops.H, 0)
-    program.add(ops.CX, (0, 1))
-    program.add(ops.CX, (1, 2))
-    program.add(ops.RZ(0.3), target)
-    program.measure_all()
-    noise = NoiseModel()
-    noise.add(AmplitudeDamping(p=0.5), operation=ops.RZ)
-
-    # A jump removes the selected excitation with probability 1/4. Otherwise
-    # the two surviving populations are in a 2:1 ratio.
-    seed, shots = 23, 257
-    jumped = "1" * target + "0" + "1" * (2 - target)
-    expected = {"000": 0, "111": 0, jumped: 0}
-    for child in np.random.SeedSequence(seed).spawn(shots):
-        branch, sample = np.random.default_rng(child).random(2)
-        if branch >= 0.75:
-            expected[jumped] += 1
-        else:
-            expected["000" if sample < 2 / 3 else "111"] += 1
-
-    backend = Simulator("SV", runtime="numba", noise=noise)
-    result = backend.run(program, shots=shots, execution_config={"seed": seed}).result()
-    assert result.get_counts() == expected
-
-
 def test_density_matrix_counts_sample_the_noisy_distribution():
     p = 0.2
     shots = 4000

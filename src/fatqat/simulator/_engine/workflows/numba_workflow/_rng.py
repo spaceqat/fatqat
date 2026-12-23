@@ -1,23 +1,15 @@
-"""Generate the NumPy child streams for compiled statevector trajectories.
-
-NumPy mixes the run entropy once. With its default four-word SeedSequence
-pool, the only additional input for child s is the word s. Apply that final
-mix and PCG64 XSL RR 128/64 in the shot loop without Python generator objects.
-
-Algorithm references (NumPy random): bit_generator.pyx (SeedSequence),
-_pcg64.pyx and src/pcg64/pcg64.h (PCG64). All arithmetic wraps at the
-specified word width. No shared generator or thread-dependent seed is used.
-"""
+"""Reproduce NumPy's spawned PCG64 streams without a Python generator per shot."""
 
 import numpy as np
 from numba import config as numba_config
 from numba import get_num_threads, njit, prange
 
-# SeedSequence hashes four entropy words, then all 4 * 3 distinct ordered
-# pairs. The next four hashes add the spawn key to the parent's pool.
+# NumPy's SeedSequence (bit_generator.pyx) has already mixed four words
+# and 12 ordered pairs. Resume at hash 16 to mix in just the shot index.
 _MIX_MULT = 0x931E8875
 _SPAWN_KEY = (0x43B0D7E5 * _MIX_MULT**16) & 0xFFFFFFFF
 _STATE_MULT = 0x58F38DED
+# PCG64 XSL RR 128/64 multiplier from NumPy's random/src/pcg64/pcg64.h.
 _PCG_HIGH = np.uint64(0x2360ED051FC65DA4)
 _PCG_LOW = np.uint64(0x4385DF649FCCF645)
 _MASK32 = np.uint64(0xFFFFFFFF)
@@ -40,7 +32,7 @@ def _child_state(pool, shot):
         value = np.uint32(pool[i] * 0xCA01F9DD - salt * 0x4973F715)
         child[i] = value ^ (value >> 16)
 
-    # Cycle through the pool twice, pairing low and high words explicitly.
+    # Pair words in NumPy's little-endian order on every platform.
     state = np.empty(4, dtype=np.uint64)
     key = 0x8B51F9DD
     for i in range(4):
@@ -87,8 +79,7 @@ def _fill_shot(pool, shot, out):
 
 @njit(cache=True, parallel=True)
 def _fill_shots(pool, out, workers):
-    # Respect the simulator's active mask. Avoid another parallel launch
-    # when there is no second worker or fewer shots than workers.
+    # A parallel launch costs more than it saves for underfilled batches.
     if workers == 1 or out.shape[0] < workers:
         for i in range(out.shape[0]):
             _fill_shot(pool, np.uint64(i), out[i])
@@ -108,6 +99,7 @@ def _trajectory_uniforms(seed: int | None, shots: int, max_draws: int) -> np.nda
         and shots <= 1 << 32
         and type(np.random.default_rng(root).bit_generator) is np.random.PCG64
     ):
+        # Read the simulator's thread mask here so Numba can cache the kernel.
         _fill_shots(root.pool, out, get_num_threads())
     else:
         # Wider entropy or spawn keys require more mixing rounds. Use NumPy
