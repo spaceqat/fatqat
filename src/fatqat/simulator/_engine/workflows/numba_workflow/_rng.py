@@ -11,7 +11,7 @@ specified word width. No shared generator or thread-dependent seed is used.
 
 import numpy as np
 from numba import config as numba_config
-from numba import njit, prange
+from numba import get_num_threads, njit, prange
 
 # SeedSequence hashes four entropy words, then all 4 * 3 distinct ordered
 # pairs. The next four hashes add the spawn key to the parent's pool.
@@ -86,7 +86,13 @@ def _fill_shot(pool, shot, out):
 
 
 @njit(cache=True, parallel=True)
-def _fill_shots(pool, out):
+def _fill_shots(pool, out, workers):
+    # Respect the simulator's active mask. Avoid another parallel launch
+    # when there is no second worker or fewer shots than workers.
+    if workers == 1 or out.shape[0] < workers:
+        for i in range(out.shape[0]):
+            _fill_shot(pool, np.uint64(i), out[i])
+        return
     for shot in prange(out.shape[0]):  # pylint: disable=not-an-iterable
         _fill_shot(pool, np.uint64(shot), out[shot])
 
@@ -102,7 +108,7 @@ def _trajectory_uniforms(seed: int | None, shots: int, max_draws: int) -> np.nda
         and shots <= 1 << 32
         and type(np.random.default_rng(root).bit_generator) is np.random.PCG64
     ):
-        _fill_shots(root.pool, out)
+        _fill_shots(root.pool, out, get_num_threads())
     else:
         # Wider entropy or spawn keys require more mixing rounds. Use NumPy
         # for those, for non-JIT execution and for other default generators.
