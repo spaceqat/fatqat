@@ -31,13 +31,6 @@ class FusionPlan:
     blocks: tuple[tuple[int, ...], ...]
     varying_positions: tuple[int, ...]
 
-    def apply_fixed(
-        self, plan: Sequence[ResolvedStep], system_dims: Sequence[int]
-    ) -> tuple[ResolvedStep, ...]:
-        """Apply a fixed-only schedule, leaving formula slots for kernel binding."""
-        assert all(len(self.blocks[i]) == 1 for i in self.varying_positions)
-        return tuple(_fuse_block(plan, block, system_dims) for block in self.blocks)
-
     def apply(
         self,
         rows: Iterator[tuple[ResolvedStep, ...]],
@@ -50,7 +43,7 @@ class FusionPlan:
                 current = list(fuse_blocks(row, self.blocks, system_dims))
             else:
                 for index in self.varying_positions:
-                    current[index] = _fuse_block(row, self.blocks[index], system_dims)
+                    current[index] = fuse_block(row, self.blocks[index], system_dims)
             yield tuple(current)
 
 
@@ -60,14 +53,8 @@ def prepare(
     kernels: _KernelCapabilities,
     *,
     repetitions: int = 1,
-    fixed_only: bool = False,
 ) -> FusionPlan | None:
-    """Plan the enabled rewrites, skipping work below the engine's threshold.
-
-    Repeated trajectories amortize one product across all shots. A compiled
-    sweep that binds inside its kernel can share only fixed products and must
-    preserve every parametric gate as a separate formula slot.
-    """
+    """Plan products for host binding, amortizing repeated trajectories."""
     limits = kernels.gate_fusion
     channels = kernels.fuse_gate_channels and any(
         isinstance(step, ApplyChannelStep) for step in plan
@@ -80,7 +67,6 @@ def prepare(
         limits,
         fuse_channels=channels,
         repetitions=repetitions,
-        fixed_only=fixed_only,
     )
     if blocks is None or len(blocks) == len(plan):
         return None
@@ -113,7 +99,7 @@ def schedule(
     *,
     fuse_channels: bool = False,
     repetitions: int = 1,
-    fixed_only: bool = False,
+    formula_max_dim: int | None = None,
 ) -> tuple[tuple[int, ...], ...] | None:
     """Group compatible gates while preserving the order on each subsystem.
 
@@ -124,11 +110,16 @@ def schedule(
     every target. This moves the gate only across disjoint operations and
     never widens an earlier block. Only the trailing block can grow wider.
     Non-gate steps, conditions, and reserved gate/channel pairs clear all
-    dependencies. Kernel-bound formula slots also stay separate.
+    dependencies.
+
+    With ``formula_max_dim``, the kernel binds formulas in separate blocks
+    up to that dimension. Their products save packing work even below the
+    threshold for fixed gates.
     """
     size = prod(system_dims) * repetitions
     merge_gates = limits is not None and size >= limits.min_size
-    if not merge_gates and not fuse_channels:
+    merge_formulas = limits is not None and formula_max_dim is not None
+    if not (merge_gates or merge_formulas or fuse_channels):
         return None
     cost = (
         dict(limits.cost_by_dim) if limits and limits.cost_by_dim is not None else None
@@ -142,9 +133,11 @@ def schedule(
         pair = (
             fuse_channels
             and index + 1 < len(plan)
-            and _is_channel_pair(step, plan[index + 1], system_dims, limits, fixed_only)
+            and _is_channel_pair(step, plan[index + 1], system_dims, limits)
         )
-        if pair or not merge_gates or not _is_gate(step, fixed_only):
+        varying = isinstance(step, ApplyParametricMatrixStep)
+        formula = varying and merge_formulas
+        if pair or not (merge_gates or formula) or not _is_gate(step):
             latest.clear()
             trailing = None
             blocks.append([index, index + 1] if pair else [index])
@@ -153,8 +146,7 @@ def schedule(
 
         assert limits is not None
         targets = frozenset(step.target_indices)
-        dense = not limits.structure_aware or _structure(step) == _DENSE
-        varying = isinstance(step, ApplyParametricMatrixStep)
+        dense = formula or not limits.structure_aware or _structure(step) == _DENSE
         # At most one earlier block can own every target. If it cannot
         # absorb this gate, the ordinary adjacent merge is still available.
         previous = latest.get(step.target_indices[0]) if targets else None
@@ -176,7 +168,9 @@ def schedule(
                 continue
             # Even the trailing block can have gaps. Mixing fixed and varying
             # gates across a gap could rebuild a long product on every row.
-            if block.varying != varying and not block.contiguous_with(index):
+            if block.varying != varying and (
+                merge_formulas or not block.contiguous_with(index)
+            ):
                 continue
             merged = block.targets | targets
             if not _worth_merging(
@@ -184,7 +178,7 @@ def schedule(
                 targets,
                 merged,
                 system_dims,
-                limits.max_dim,
+                formula_max_dim if formula else limits.max_dim,
                 cost if block.dense or dense else None,
             ):
                 continue
@@ -222,18 +216,16 @@ def fuse_blocks(
             "Gate fusion requires a bound plan. "
             "Bind every parametric step before fusion."
         )
-    return tuple(_fuse_block(plan, block, system_dims) for block in blocks)
+    return tuple(fuse_block(plan, block, system_dims) for block in blocks)
 
 
 def _is_gate(
     step: ResolvedStep,
-    fixed_only: bool,
 ) -> TypeGuard[ApplyMatrixStep | ApplyParametricMatrixStep]:
     """Whether ``step`` is an unconditional matrix step that fusion may merge."""
-    return (
-        isinstance(step, ApplyMatrixStep)
-        or (not fixed_only and isinstance(step, ApplyParametricMatrixStep))
-    ) and step.condition is None
+    return isinstance(step, (ApplyMatrixStep, ApplyParametricMatrixStep)) and (
+        step.condition is None
+    )
 
 
 def _is_channel_pair(
@@ -241,13 +233,12 @@ def _is_channel_pair(
     channel: ResolvedStep,
     system_dims: Sequence[int],
     limits: _GateFusionLimits | None,
-    fixed_only: bool,
 ) -> bool:
     """Only unconditional pairs in the same local basis can share Kraus operators."""
     return (
         isinstance(channel, ApplyChannelStep)
         and channel.condition is None
-        and _is_gate(step, fixed_only)
+        and _is_gate(step)
         and step.target_indices == channel.target_indices
         and (
             limits is None
@@ -294,7 +285,7 @@ def _worth_merging(
     return cost[width] < cost[left] + cost[right]
 
 
-def _fuse_block(
+def fuse_block(
     plan: Sequence[ResolvedStep], block: Sequence[int], system_dims: Sequence[int]
 ) -> ResolvedStep:
     """Compose a scheduled block with later operations on the left."""

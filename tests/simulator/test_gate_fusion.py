@@ -502,7 +502,13 @@ def _force_limits(monkeypatch, method, runtime, limits=FORCED):
 def _record(monkeypatch, engine_cls):
     """Count gate passes and record the plans that ``engine_cls`` receives."""
     record = SimpleNamespace(
-        calls=0, executed=[], prepared=[], workflows=[], dims=None, process_plans=[]
+        calls=0,
+        executed=[],
+        prepared=[],
+        workflows=[],
+        dims=None,
+        process_plans=[],
+        gate_counts=[],
     )
     original_schedule = fusion.schedule
     original_execute = engine_cls.execute
@@ -521,7 +527,12 @@ def _record(monkeypatch, engine_cls):
         record.prepared.append(plan)
         record.workflows.append(kwargs["policy"].workflow)
         record.dims = kwargs["system_dims"]
-        return original_prepare(engine, plan, **kwargs)
+        payload = original_prepare(engine, plan, **kwargs)
+        if kwargs["policy"].workflow == "numba_single_pass":
+            record.gate_counts.append(len(payload.batch.packed.gate_rows))
+        else:
+            record.gate_counts.append(_matrix_count(plan))
+        return payload
 
     def recording_processes(factory, context, plan, policy, initial_state):
         record.process_plans.append(plan)
@@ -825,11 +836,12 @@ def test_sweep_fuses_fixed_gates_and_preserves_each_entry(monkeypatch, runtime):
         return [result.get_statevector() for result in results]
 
     reference = states(False)
-    unfused = record.prepared[-1]
+    unfused = record.gate_counts[-1]
+    record.gate_counts.clear()
     record.prepared.clear()
     fused = states(True)
 
-    assert all(len(row) < len(unfused) for row in record.prepared)
+    assert max(record.gate_counts) < unfused
     # The fixed prefix shares one product across the sweep.
     first = record.prepared[0][0]
     assert all(row[0] is first for row in record.prepared)

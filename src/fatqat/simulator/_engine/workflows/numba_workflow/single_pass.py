@@ -24,8 +24,9 @@ from ....._backends.steps import (
 from ...._execution_contract import _RunContext
 from .....parameters import Parameter
 from ...state import EvolutionState
-from ...numerics.numba_kernels._apply import _DIAGONAL
+from ...numerics._gate_matrices import _DENSE, _DIAGONAL, _KERNEL_SPECS
 from ...numerics.numba_kernels._parametric import _FORMULAS, _fill_parametric_matrix
+from ...optimization.fusion import fuse_block
 from ..python_workflow import _PythonExecution
 from .trajectories import (
     _NumbaTrajectoryExecution,
@@ -92,19 +93,34 @@ def _pack_sv_batch(
     dims: tuple[int, ...],
     build_apply_layout: Callable[[tuple[int, ...]], tuple],
     resolve_structure: Callable[[ApplyMatrixStep], tuple],
+    *,
+    blocks: Sequence[Sequence[int]] | None,
 ) -> _SVBatch:
     """Pack ``template``, ``plan``'s placeholder plan, once for the kernel.
 
-    The kernel overwrites each placeholder per entry from the injected value
-    columns of ``plan``'s parametric steps.
+    Each formula retains its own fields. Grouped formulas point to the same
+    packed matrix and the kernel composes them in order for each entry.
     """
+    assert len(plan) == len(template)
     rows: list[tuple] = []
     columns: dict[int, int] = {}
     tables: list[np.ndarray] = []
+    packed: list[ResolvedStep] = []
     gate = 0
-    for step, packed_step in zip(plan, template, strict=True):
-        if isinstance(step, ApplyParametricMatrixStep):
-            formula, fields = _FORMULAS[packed_step.kernel_key]
+    groups = blocks if blocks is not None else ((i,) for i in range(len(plan)))
+    for group in groups:
+        packed_step = template[group[0]]
+        if len(group) > 1 and isinstance(plan[group[0]], ApplyMatrixStep):
+            packed_step = fuse_block(plan, group, dims)
+        for i in group:
+            step = plan[i]
+            if not isinstance(step, ApplyParametricMatrixStep):
+                continue
+            key = template[i].kernel_key
+            # A diagonal placeholder is valid only if all factors are diagonal.
+            if i != group[0] and _KERNEL_SPECS[key] == _DENSE:
+                packed_step = template[i]
+            formula, fields = _FORMULAS[key]
             given = dict(step.values)
             column, constant = [-1, -1, -1], [0.0, 0.0, 0.0]
             for index, name in enumerate(fields):
@@ -118,11 +134,12 @@ def _pack_sv_batch(
                     constant[index] = float(value)
             levels = getattr(step.operation, "subspace", (0, 1))
             rows.append((gate, formula, column, constant, levels))
+        packed.append(packed_step)
         if isinstance(packed_step, ApplyMatrixStep):
             gate += 1
     return _SVBatch(
         packed=_compile_dynamic_plan(
-            list(template), dims, build_apply_layout, resolve_structure
+            packed, dims, build_apply_layout, resolve_structure
         ),
         gate=np.array([row[0] for row in rows], dtype=np.int64),
         formula=np.array([row[1] for row in rows], dtype=np.int64),
@@ -210,6 +227,7 @@ def _run_sv_batch(
         matrices = mat_flat.copy()
         diagonals = val_flat.copy()
         args = np.empty(3, dtype=np.float64)
+        factor = np.empty((2, 2), dtype=np.complex128)
         for p in range(pg_gate.shape[0]):
             gate = pg_gate[p]
             for f in range(3):
@@ -218,6 +236,7 @@ def _run_sv_batch(
             d = ap_dim[gate]
             first = ap_mat_ptr[gate]
             matrix = matrices[first : first + d * d].reshape(d, d)
+            compose = p > 0 and pg_gate[p - 1] == gate
             _fill_parametric_matrix(
                 pg_formula[p],
                 args[0],
@@ -225,8 +244,15 @@ def _run_sv_batch(
                 args[2],
                 pg_levels[p, 0],
                 pg_levels[p, 1],
-                matrix,
+                factor if compose else matrix,
             )
+            if compose:
+                # Only qubit formulas share a slot. Update one column at a
+                # time so the next product can reuse the same matrix.
+                for c in range(2):
+                    x, y = matrix[0, c], matrix[1, c]
+                    matrix[0, c] = factor[0, 0] * x + factor[0, 1] * y
+                    matrix[1, c] = factor[1, 0] * x + factor[1, 1] * y
             if ap_code[gate] == _DIAGONAL:
                 offset = ap_off_ptr[gate]
                 for r in range(d):

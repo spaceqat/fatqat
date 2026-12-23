@@ -431,6 +431,22 @@ class NumbaSVEngine(_NdarrayEngine):
                 plan, system_dims=system_dims, n_clbits=n_clbits, policy=policy
             )
         if policy.workflow == "numba_single_pass":
+            blocks = None
+            if policy.fusion:
+                entries = _parameter_batch_size(
+                    [
+                        step
+                        for step in plan
+                        if isinstance(step, ApplyParametricMatrixStep)
+                    ]
+                )
+                blocks = fusion.schedule(
+                    plan,
+                    system_dims,
+                    self.capabilities.kernels.gate_fusion,
+                    repetitions=entries,
+                    formula_max_dim=2,
+                )
             template = _placeholder_plan(plan, system_dims)
             # Prepare sampling first, so packing leaves the gate caches in place.
             sampling = super().prepare_payload(
@@ -446,6 +462,7 @@ class NumbaSVEngine(_NdarrayEngine):
                 self._dims,
                 self._build_apply_layout,
                 self._matrix_structures.resolve,
+                blocks=blocks,
             )
             return _NumbaSinglePassExecution(batch, sampling)
         self.configure_system(system_dims, n_clbits)
@@ -500,23 +517,6 @@ class NumbaSVEngine(_NdarrayEngine):
         # then sample and yield each entry's state; a block is freed once all
         # of its entries are consumed.
         if policy.workflow == "numba_single_pass":
-            if policy.fusion:
-                entries = _parameter_batch_size(
-                    [
-                        step
-                        for step in plan
-                        if isinstance(step, ApplyParametricMatrixStep)
-                    ]
-                )
-                schedule = fusion.prepare(
-                    plan,
-                    context.system_dims,
-                    self.capabilities.kernels,
-                    repetitions=entries,
-                    fixed_only=True,
-                )
-                if schedule is not None:
-                    plan = schedule.apply_fixed(plan, context.system_dims)
             payload = self.prepare_payload(
                 plan,
                 system_dims=context.system_dims,
