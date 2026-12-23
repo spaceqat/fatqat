@@ -375,6 +375,7 @@ def _phases(rng, size):
         ((2,) * 8, (6, 4), "dense"),  # unordered targets, inner target between
         ((2,) * 8, (3, 6), "diagonal"),  # bit-reversed offsets
         ((2,) * 8, (3, 6), "permutation"),  # also checked in address order
+        ((2,) * 10, (3, 6, 8), "cycles"),  # disjoint cycles and fixed points
         ((256, 64), (1,), "permutation"),  # wide gate: tiles narrower than runs
         ((3, 3, 2, 3, 2), (2,), "dense"),  # mixed-radix run of 9
         ((2, 2, 2, 3, 3), (3, 4), "diagonal"),
@@ -402,6 +403,8 @@ def test_contiguous_run_walk_matches_coset_walk(dims, targets, kind):
     state = rng.standard_normal(size) + 1j * rng.standard_normal(size)
     if kind == "diagonal":
         matrix = np.diag(_phases(rng, local_dim))
+    elif kind == "cycles":
+        matrix = np.eye(local_dim)[[0, 3, 5, 6, 4, 2, 7, 1]]
     elif kind == "permutation":
         matrix = np.eye(local_dim)[rng.permutation(local_dim)] * _phases(rng, local_dim)
     else:
@@ -418,13 +421,13 @@ def test_contiguous_run_walk_matches_coset_walk(dims, targets, kind):
     expected = state.copy()
     if kind == "diagonal":
         _apply_diagonal_range(expected, values, *layout, 0, num_cosets)
-    elif kind == "permutation":
+    elif kind in ("permutation", "cycles"):
         _apply_permutation_range(expected, columns, values, *layout, 0, num_cosets)
     else:
         _apply_dense_range(expected, matrix, *layout, 0, num_cosets)
 
     operand_sets = [(offsets, columns, values)]
-    if kind == "permutation":  # prepared permutations may arrive reordered
+    if kind in ("permutation", "cycles"):  # operands may arrive reordered
         order = np.argsort(offsets)
         operand_sets.append(_reorder_permutation(order, offsets, columns, values))
     for gate_offsets, gate_columns, gate_values in operand_sets:

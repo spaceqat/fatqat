@@ -365,6 +365,76 @@ def _apply_contiguous_range(
             position = 0
 
 
+@njit(cache=True)
+def _permutation_swaps(
+    columns, values, offsets
+) -> np.ndarray | None:  # pragma: no cover - compiled by Numba
+    """Decompose an unphased permutation into swaps of physical offsets."""
+    # A sweep can fold a varying phase into a permutation at binding time.
+    for value in values:
+        if value != 1:
+            return None
+    # Classification checks rows. A repeated column would overwrite an
+    # input that another row still needs, so keep the gather path for it.
+    pending = np.zeros(columns.shape[0], dtype=np.bool_)
+    for col in columns:
+        if pending[col]:
+            return None
+        pending[col] = True
+
+    # Follow each cycle in output-to-input order. A cycle of length k
+    # needs k - 1 exchanges, so fixed points cost no state accesses.
+    swaps = np.empty((columns.shape[0], 2), dtype=np.int64)
+    count = 0
+    for first in range(columns.shape[0]):
+        if not pending[first]:
+            continue
+        row = first
+        while True:
+            pending[row] = False
+            col = columns[row]
+            if col == first:
+                break
+            swaps[count, 0] = offsets[row]
+            swaps[count, 1] = offsets[col]
+            count += 1
+            row = col
+    return swaps[:count]
+
+
+@njit(cache=True)
+def _apply_swap_range(
+    state, swaps, comp_strides, comp_dims, start, end
+) -> None:  # pragma: no cover - compiled by Numba
+    """Apply the swaps in place, traversing each thread's cosets once."""
+    count, run = _contiguous_run(comp_strides, comp_dims)
+    strides = comp_strides[count:]
+    dims = comp_dims[count:]
+    counter = np.empty(strides.shape[0], dtype=np.int64)
+    base = _spread_base(start // run, strides, dims, counter)
+    if run == 1:
+        for _ in range(start, end):
+            for i in range(swaps.shape[0]):
+                a, b = base + swaps[i, 0], base + swaps[i, 1]
+                state[a], state[b] = state[b], state[a]
+            base = _advance_base(base, strides, dims, counter)
+        return
+
+    position = start % run
+    while start < end:
+        width = min(run - position, end - start)
+        first = base + position
+        for i in range(swaps.shape[0]):
+            left, right = first + swaps[i, 0], first + swaps[i, 1]
+            x = state[left : left + width]
+            y = state[right : right + width]
+            for j in range(width):
+                x[j], y[j] = y[j], x[j]
+        start += width
+        position = 0
+        base = _advance_base(base, strides, dims, counter)
+
+
 # --- coset-range dispatch ---
 
 
@@ -392,6 +462,11 @@ def _apply_resolved_range(
     small dense gates whose runs allow a full tile, in a range long enough for
     it, use `_apply_contiguous_range` instead, which gives the same amplitudes.
     """
+    if code == _PERMUTATION:
+        swaps = _permutation_swaps(columns, values, offsets)
+        if swaps is not None:
+            _apply_swap_range(state, swaps, comp_strides, comp_dims, start, end)
+            return
     if (
         code in (_DIAGONAL, _PERMUTATION)
         or code == _DENSE
