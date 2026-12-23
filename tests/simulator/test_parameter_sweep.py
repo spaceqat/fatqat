@@ -704,16 +704,15 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     program.add(ops.U2(a, c), qubits[0])
     program.add(ops.U3(c, a, b), qubits[1])
     program.add(ops.CPhase(b), (qubits[0], qubits[1]))
-    # A diagonal-only product after a two-qubit boundary uses a separate slot.
     program.add(ops.RZ(b), qubits[0])
     program.add(ops.Phase(c), qubits[0])
-    # Only the phase on the target becomes a parity phase. The first
-    # rotation acts on the control and must stay a single-qubit phase.
-    program.add(ops.CX, (qubits[1], qubits[0]))
-    program.add(ops.Phase(b), qubits[1])
-    program.add(ops.CX, (qubits[1], qubits[0]))
-    program.add(ops.RZ(a), qubits[0])
-    program.add(ops.CX, (qubits[1], qubits[0]))
+    # Only the phase on the target depends on the parity of the pair.
+    control, target = qubits[1], qubits[0]
+    program.add(ops.CX, (control, target))
+    program.add(ops.Phase(b), control)
+    program.add(ops.CX, (control, target))
+    program.add(ops.RZ(a), target)
+    program.add(ops.CX, (control, target))
     program.add(ops.SubspaceRX(a, (0, 2)), qutrit[0])
     program.add(ops.SubspaceRY(b, (1, 2)), qutrit[0])
     program.add(ops.SubspaceRZ(c, (0, 1)), qutrit[0])

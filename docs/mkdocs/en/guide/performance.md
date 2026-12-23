@@ -122,14 +122,10 @@ For startup latency, time the first call in a fresh Python process separately.
 ## Try gate fusion
 
 For circuits with repeated rotations, try `execution_config={"fusion": True}`.
-The simulator can combine rotations on one qubit even when intervening gates
-act only on other qubits. This can save a pass over the state. Repeated
-trajectories and parameter sweeps can also reuse fixed gate products.
-
-Fusion is off by default. Building larger matrices can cost more than it
-saves, so compare warmed runs with the same circuit, shots and outputs.
+Combining rotations on the same qubit can save passes over the state.
+Fusion is off by default because preparation can outweigh the savings.
 See the [Simulator API](../api/simulator.md#runtime-and-execution) for
-supported methods, ordering guarantees and restrictions.
+supported methods and ordering guarantees.
 
 ## Sweep parameters without rebuilding
 
