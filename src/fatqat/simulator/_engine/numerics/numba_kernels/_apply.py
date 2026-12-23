@@ -462,6 +462,16 @@ def _apply_resolved_range(
     small dense gates whose runs allow a full tile, in a range long enough for
     it, use `_apply_contiguous_range` instead, which gives the same amplitudes.
     """
+    # Controlled phases leave the leading basis states unchanged. Keep
+    # the full coset layout and visit just the suffix in both walks.
+    if code == _DIAGONAL and values[0] == 1:
+        first = 1
+        while first < values.size and values[first] == 1:
+            first += 1
+        if first == values.size:
+            return
+        values = values[first:]
+        offsets = offsets[first:]
     if code == _PERMUTATION:
         swaps = _permutation_swaps(columns, values, offsets)
         if swaps is not None:

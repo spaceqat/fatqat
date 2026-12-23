@@ -402,7 +402,10 @@ def test_contiguous_run_walk_matches_coset_walk(dims, targets, kind):
     local_dim = int(np.prod([dims[t] for t in targets]))
     state = rng.standard_normal(size) + 1j * rng.standard_normal(size)
     if kind == "diagonal":
-        matrix = np.diag(_phases(rng, local_dim))
+        phases = _phases(rng, local_dim)
+        phases[::2] = 1
+        phases[1] = np.exp(1e-12j)  # Only exact identity rows can be skipped.
+        matrix = np.diag(phases)
     elif kind == "cycles":
         matrix = np.eye(local_dim)[[0, 3, 5, 6, 4, 2, 7, 1]]
     elif kind == "permutation":
