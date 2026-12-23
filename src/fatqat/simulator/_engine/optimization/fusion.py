@@ -131,29 +131,29 @@ def schedule(
     blocks: list[list[int]] = []
     latest: dict[int, _GateBlock] = {}
     trailing: _GateBlock | None = None
+    parity = _parity_phases(plan) if merge_formulas else {}
     index = 0
     while index < len(plan):
         step = plan[index]
-        span = 1
-        if (
+        if index in parity:
+            if group := parity[index]:
+                latest.clear()
+                trailing = None
+                blocks.append(group)
+            index += 1
+            continue
+        pair = (
             fuse_channels
             and index + 1 < len(plan)
             and _is_channel_pair(step, plan[index + 1], system_dims, limits)
-        ):
-            span = 2
-        elif (
-            merge_formulas
-            and index + 2 < len(plan)
-            and _is_parity_phase(step, plan[index + 1], plan[index + 2])
-        ):
-            span = 3
+        )
         varying = isinstance(step, ApplyParametricMatrixStep)
         formula = varying and merge_formulas
-        if span > 1 or not (merge_gates or formula) or not _is_gate(step):
+        if pair or not (merge_gates or formula) or not _is_gate(step):
             latest.clear()
             trailing = None
-            blocks.append([index] if span == 1 else list(range(index, index + span)))
-            index += span
+            blocks.append([index, index + 1] if pair else [index])
+            index += 2 if pair else 1
             continue
 
         assert limits is not None
@@ -243,21 +243,53 @@ def _is_gate(
     )
 
 
+def _parity_phases(plan: Sequence[ResolvedStep]) -> dict[int, list[int] | None]:
+    """Find CX–phase–CX triples, including across gates on disjoint wires.
+
+    At the closing CX the opening CX must be the last gate on the control
+    and the penultimate gate on the target. Reserve the triple at its first
+    position and mark the other positions as consumed.
+    """
+    groups: dict[int, list[int] | None] = {}
+    last: dict[int, int] = {}
+    previous: dict[int, int | None] = {}
+    for index, step in enumerate(plan):
+        if not _is_gate(step):
+            last.clear()
+            previous.clear()
+            continue
+        if isinstance(step, ApplyMatrixStep) and step.kernel_key is BuiltinKernelKey.CX:
+            control, target = step.target_indices
+            start = last.get(control)
+            if (
+                start is not None
+                and target in last
+                and previous.get(target) == start
+                and _is_parity_phase(
+                    plan[start], plan[last[target]], step.target_indices
+                )
+            ):
+                phase = last[target]
+                groups[start] = [start, phase, index]
+                groups[phase] = groups[index] = None
+                del last[control], last[target]
+                continue
+        for wire in step.target_indices:
+            previous[wire] = last.get(wire)
+            last[wire] = index
+    return groups
+
+
 def _is_parity_phase(
-    first: ResolvedStep, phase: ResolvedStep, last: ResolvedStep
+    first: ResolvedStep, phase: ResolvedStep, targets: tuple[int, ...]
 ) -> bool:
-    """A CX pair around a phase on the target leaves only the parity phase."""
+    """Check the CX direction and require a diagonal formula on its target."""
     return (
         isinstance(first, ApplyMatrixStep)
         and first.kernel_key is BuiltinKernelKey.CX
+        and first.target_indices == targets
         and isinstance(phase, ApplyParametricMatrixStep)
-        and isinstance(last, ApplyMatrixStep)
-        and last.kernel_key is BuiltinKernelKey.CX
-        and first.condition is None
-        and phase.condition is None
-        and last.condition is None
-        and first.target_indices == last.target_indices
-        and phase.target_indices == first.target_indices[1:]
+        and phase.target_indices == targets[1:]
         and _structure(phase) == _DIAGONAL
     )
 

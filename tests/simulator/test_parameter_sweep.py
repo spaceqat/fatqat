@@ -711,10 +711,10 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     program.add(ops.CX, (control, target))
     program.add(ops.Phase(b), control)
     program.add(ops.CX, (control, target))
-    program.add(ops.RZ(a), target)
-    program.add(ops.CX, (control, target))
     program.add(ops.SubspaceRX(a, (0, 2)), qutrit[0])
+    program.add(ops.RZ(a), target)
     program.add(ops.SubspaceRY(b, (1, 2)), qutrit[0])
+    program.add(ops.CX, (control, target))
     program.add(ops.SubspaceRZ(c, (0, 1)), qutrit[0])
     values = np.random.default_rng(4).uniform(-np.pi, np.pi, (3, 5))
     bindings = {a: values[0], b: values[1], c: values[2]}
