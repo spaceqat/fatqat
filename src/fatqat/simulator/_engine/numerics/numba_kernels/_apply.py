@@ -87,6 +87,31 @@ def _apply_dense_range(
     local_dim = offsets.shape[0]
     counter = np.empty(comp_strides.shape[0], dtype=np.int64)
     base = _spread_base(start, comp_strides, comp_dims, counter)
+    # Unroll the two- and four-term dot products in column order. Holding
+    # the inputs in local variables lets us write in place without scratch.
+    if local_dim == 2:
+        a, b = offsets[0], offsets[1]
+        for _ in range(start, end):
+            x, y = state[base + a], state[base + b]
+            state[base + a] = 0j + matrix[0, 0] * x + matrix[0, 1] * y
+            state[base + b] = 0j + matrix[1, 0] * x + matrix[1, 1] * y
+            base = _advance_base(base, comp_strides, comp_dims, counter)
+        return
+    if local_dim == 4:
+        a, b, c, d = offsets[0], offsets[1], offsets[2], offsets[3]
+        for _ in range(start, end):
+            x, y = state[base + a], state[base + b]
+            z, w = state[base + c], state[base + d]
+            for r in range(4):
+                state[base + offsets[r]] = (
+                    0j
+                    + matrix[r, 0] * x
+                    + matrix[r, 1] * y
+                    + matrix[r, 2] * z
+                    + matrix[r, 3] * w
+                )
+            base = _advance_base(base, comp_strides, comp_dims, counter)
+        return
     updated = np.empty(local_dim, dtype=np.complex128)
     for _ in range(start, end):
         for r in range(local_dim):
@@ -214,17 +239,37 @@ def _apply_dense_tile(
     `_apply_dense_range`, so both walks give bit-identical results.
     """
     local_dim = offsets.shape[0]
-    for r in range(local_dim):
-        row = scratch[r]
-        coefficient = matrix[r, 0]
-        source = first + offsets[0]
-        for j in range(width):
-            row[j] = (0.0 + 0.0j) + coefficient * state[source + j]
-        for c in range(1, local_dim):
-            coefficient = matrix[r, c]
-            source = first + offsets[c]
+    # Unroll the same sums over contiguous views so LLVM can vectorize
+    # across cosets and write each scratch element only once.
+    if local_dim == 2:
+        x = state[first + offsets[0] : first + offsets[0] + width]
+        y = state[first + offsets[1] : first + offsets[1] + width]
+        for r in range(2):
+            a, b = matrix[r, 0], matrix[r, 1]
             for j in range(width):
-                row[j] += coefficient * state[source + j]
+                scratch[r, j] = 0j + a * x[j] + b * y[j]
+    elif local_dim == 4:
+        x = state[first + offsets[0] : first + offsets[0] + width]
+        y = state[first + offsets[1] : first + offsets[1] + width]
+        z = state[first + offsets[2] : first + offsets[2] + width]
+        w = state[first + offsets[3] : first + offsets[3] + width]
+        for r in range(4):
+            a, b = matrix[r, 0], matrix[r, 1]
+            c, d = matrix[r, 2], matrix[r, 3]
+            for j in range(width):
+                scratch[r, j] = 0j + a * x[j] + b * y[j] + c * z[j] + d * w[j]
+    else:
+        for r in range(local_dim):
+            row = scratch[r]
+            coefficient = matrix[r, 0]
+            source = first + offsets[0]
+            for j in range(width):
+                row[j] = (0.0 + 0.0j) + coefficient * state[source + j]
+            for c in range(1, local_dim):
+                coefficient = matrix[r, c]
+                source = first + offsets[c]
+                for j in range(width):
+                    row[j] += coefficient * state[source + j]
     for r in range(local_dim):
         row = scratch[r]
         target = first + offsets[r]
