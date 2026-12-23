@@ -77,6 +77,9 @@ For the protocol used by simulators, see
 `load_architecture()` returns a fresh copy of a bundled neutral-atom profile.
 Use the same architecture for compilation and schedule visualization.
 
+The optional `routing.parking_dist` sets the parking step in micrometres.
+It defaults to `1` and accepts positive whole numbers, including `1.0`.
+
 ::: fatqat.compiler.algorithms.load_architecture
     options:
       heading_level: 3
