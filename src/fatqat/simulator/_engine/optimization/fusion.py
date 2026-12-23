@@ -173,8 +173,11 @@ def schedule(
         for block in candidates:
             if block is None:
                 continue
+            # An earlier block already covers all targets and cannot grow.
+            # Folding a phase into the trailing block could let the next
+            # dense rotation widen that product.
             if block.targets != targets and (
-                block.dense != dense
+                (block.dense != dense and (block is trailing or dense))
                 or (dense and size < limits.min_size_to_widen_dense)
             ):
                 continue

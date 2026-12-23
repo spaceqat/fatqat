@@ -124,7 +124,7 @@ STRUCTURE_PAIRS = [
 
 
 @pytest.mark.parametrize("aware", [False, True], ids=["unaware", "aware"])
-def test_structure_rule_allows_mixed_products_only_on_identical_targets(aware):
+def test_adjacent_mixed_gates_merge_only_on_identical_targets(aware):
     limits = replace(FORCED, structure_aware=aware)
     got = [
         len(_schedule((_gate(first, key1), _gate(second, key2)), (2, 2), limits))
@@ -134,9 +134,17 @@ def test_structure_rule_allows_mixed_products_only_on_identical_targets(aware):
     assert got == [blocks if aware else 1 for _, _, blocks in STRUCTURE_PAIRS]
 
 
-def test_phase_followed_by_rotation_cannot_widen_as_a_phase():
-    plan = (_gate((0,), Key.RZ), _gate((0,), Key.RY), _gate((0, 1), Key.CZ))
-    assert _schedule(plan, (2, 2), FORCED_AWARE) == ((0, 1), (2,))
+def test_phases_can_join_an_earlier_dense_block_without_widening_it():
+    # The first phase stays with the rotation on 0. Only the phase on 1
+    # can move across that rotation and CZ into the earlier dense block.
+    plan = (
+        _gate((0, 1)),
+        _gate((0,), Key.RZ),
+        _gate((0,), Key.RY),
+        _gate((0, 2), Key.CZ),
+        _gate((1,), Key.RZ),
+    )
+    assert _schedule(plan, (2, 2, 2), FORCED_AWARE) == ((0, 4), (1, 2), (3,))
 
 
 def test_kernel_specs_use_only_merge_lattice_codes():

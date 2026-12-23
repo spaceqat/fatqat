@@ -174,14 +174,15 @@ class _GateFusionLimits:
         min_size: Minimum physical dimension times the number of evolutions
             sharing a product. Deferred sampling counts as one evolution.
         max_dim: Largest local Hilbert dimension of a merged target set.
-        structure_aware: Keep diagonal and permutation gates separate from
-            dense gates unless both act on the same set of targets.
+        structure_aware: A dense block can absorb diagonal or permutation
+            gates on the same targets. Once it can no longer widen, it can
+            also absorb them on a subset of its targets.
         cost_by_dim: Relative dense pass costs by local dimension. A merge
             must be strictly cheaper than applying both parts, and a missing
             dimension blocks the merge. With structure awareness, diagonal
             and permutation passes have constant cost and bypass this table.
-        min_size_to_widen_dense: Below this effective size, dense gates can
-            merge only on identical targets. Structured gates can still widen.
+        min_size_to_widen_dense: Minimum effective size for joining dense
+            gates on different targets. Structured blocks can still widen.
     """
 
     min_size: int
