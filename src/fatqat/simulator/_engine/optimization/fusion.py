@@ -88,9 +88,13 @@ class _GateBlock:
     dense: bool
     varying: bool
 
-    def contiguous_with(self, index: int) -> bool:
-        """Whether this block and the next step have no gaps in source order."""
-        return self.indices[0] + len(self.indices) == index
+    def can_mix_fixed_and_varying(self, index: int, targets: frozenset[int]) -> bool:
+        """Keep fixed products reusable when combining gates across gaps."""
+        if self.indices[0] + len(self.indices) == index:
+            return True
+        # A varying block is rebuilt anyway. A fixed singleton has no
+        # product to reuse. In either case, avoid widening across a gap.
+        return targets <= self.targets and (self.varying or len(self.indices) == 1)
 
 
 def schedule(
@@ -181,10 +185,8 @@ def schedule(
                 or (dense and size < limits.min_size_to_widen_dense)
             ):
                 continue
-            # Even the trailing block can have gaps. Mixing fixed and varying
-            # gates across a gap could rebuild a long product on every row.
             if block.varying != varying and (
-                merge_formulas or not block.contiguous_with(index)
+                merge_formulas or not block.can_mix_fixed_and_varying(index, targets)
             ):
                 continue
             merged = block.targets | targets

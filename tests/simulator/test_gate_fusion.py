@@ -802,6 +802,7 @@ def test_sweep_binds_each_row_after_regrouping_fixed_gates(monkeypatch, runtime)
     program.add(ops.Z, 0)
     program.add(ops.H, 1)
     program.add(ops.RY(theta), 1)
+    program.add(ops.S, 0)
     program.add(ops.X, 1)
     rows = (
         Simulator("SV", runtime=runtime)
@@ -809,12 +810,12 @@ def test_sweep_binds_each_row_after_regrouping_fixed_gates(monkeypatch, runtime)
         .result()
     )
 
-    # Host binding can reuse both fixed products across the two rows.
+    # Keep both fixed products reusable and join RY with X across S.
     if runtime == "numpy":
         first, second = record.prepared
         assert len(first) == 3 and first[0] is second[0] and first[1] is second[1]
-    np.testing.assert_allclose(rows[0].get_statevector(), [0, 0, 0, -1], atol=1e-12)
-    np.testing.assert_allclose(rows[1].get_statevector(), [0, 0, -1, 0], atol=1e-12)
+    np.testing.assert_allclose(rows[0].get_statevector(), [0, 0, 0, -1j], atol=1e-12)
+    np.testing.assert_allclose(rows[1].get_statevector(), [0, 0, -1j, 0], atol=1e-12)
 
 
 def test_compiled_shot_sweep_updates_merged_and_conditioned_gates(monkeypatch):
