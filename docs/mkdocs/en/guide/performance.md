@@ -121,28 +121,15 @@ For startup latency, time the first call in a fresh Python process separately.
 
 ## Try gate fusion
 
-When a circuit applies several gates to the same few subsystems, try
-`execution_config={"fusion": True}`. For example, the simulator can combine
-two adjacent rotations on one qubit and read and write the state once.
-Repeated shots that each evolve a new trajectory can share that matrix.
-In a parameter sweep, gates with fixed angles can share a product across
-rows, while each row still uses its own parameter values.
+For circuits with repeated rotations, try `execution_config={"fusion": True}`.
+The simulator can combine rotations on one qubit even when intervening gates
+act only on other qubits. This can save a pass over the state. Repeated
+trajectories and parameter sweeps can also reuse fixed gate products.
 
-You can keep rotations organized in layers. For example, in the sequence
-`RY(0.2)` on qubit 0, `X` on qubit 1, then `RX(0.4)` on qubit 0,
-the state simulator can combine the two rotations because `X` acts on
-a different qubit. Replacing `X` with a `CX` on both qubits makes the
-order matter. The simulator preserves each qubit's gate order and never
-moves a gate across a measurement, reset, noise channel, classical condition
-or custom operation callback.
-
-Building a wider matrix costs time and can make each application more
-expensive. Fusion is off by default, and the simulator can skip it even
-when enabled. Compare warmed runs with the same circuit, shot count and
-result request. Allow for floating-point rounding when comparing states
-and compare distributions for sampled results. See the
-[Simulator API](../api/simulator.md#runtime-and-execution) for supported
-methods and restrictions on atom occupancy.
+Fusion is off by default. Building larger matrices can cost more than it
+saves, so compare warmed runs with the same circuit, shots and outputs.
+See the [Simulator API](../api/simulator.md#runtime-and-execution) for
+supported methods, ordering guarantees and restrictions.
 
 ## Sweep parameters without rebuilding
 

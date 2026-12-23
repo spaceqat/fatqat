@@ -29,13 +29,13 @@ class FusionPlan:
 
     # Each block lists source positions in order, possibly with gaps.
     blocks: tuple[tuple[int, ...], ...]
-    varying: tuple[int, ...]
+    varying_positions: tuple[int, ...]
 
     def apply_fixed(
         self, plan: Sequence[ResolvedStep], system_dims: Sequence[int]
     ) -> tuple[ResolvedStep, ...]:
         """Apply a fixed-only schedule, leaving formula slots for kernel binding."""
-        assert all(len(self.blocks[i]) == 1 for i in self.varying)
+        assert all(len(self.blocks[i]) == 1 for i in self.varying_positions)
         return tuple(_fuse_block(plan, block, system_dims) for block in self.blocks)
 
     def apply(
@@ -49,7 +49,7 @@ class FusionPlan:
             if current is None:
                 current = list(fuse_blocks(row, self.blocks, system_dims))
             else:
-                for index in self.varying:
+                for index in self.varying_positions:
                     current[index] = _fuse_block(row, self.blocks[index], system_dims)
             yield tuple(current)
 
@@ -84,12 +84,12 @@ def prepare(
     )
     if blocks is None or len(blocks) == len(plan):
         return None
-    varying = tuple(
+    varying_positions = tuple(
         index
         for index, block in enumerate(blocks)
         if any(isinstance(plan[i], ApplyParametricMatrixStep) for i in block)
     )
-    return FusionPlan(blocks, varying)
+    return FusionPlan(blocks, varying_positions)
 
 
 @dataclass(slots=True, eq=False)

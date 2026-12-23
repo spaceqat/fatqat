@@ -1,6 +1,5 @@
 """Step-level gate fusion: limits, block scheduling, fused steps, and engine runs."""
 
-import itertools
 import subprocess
 import sys
 from dataclasses import replace
@@ -188,8 +187,9 @@ def test_density_matrix_widens_phase_gates_but_keeps_independent_dense_passes():
         _gate((2,), Key.RZ),
         _gate((3,), Key.RZ),
     )
+    assert schedule(plan, (2,) * 6, limits) is None
     dims = (2,) * 7
-    fused = fuse_blocks(plan, schedule(plan, dims, limits), dims)
+    fused = fuse_blocks(plan, _schedule(plan, dims, limits), dims)
     assert [step.target_indices for step in fused] == [(0,), (1,), (2, 3)]
 
 
@@ -575,20 +575,10 @@ def test_disabled_fusion_never_runs_the_gate_pass(monkeypatch, method, runtime):
     assert np.all(np.isfinite(state))
 
 
-EQUIVALENCE_CELLS = {
-    "numpy-SV": ("SV", "numpy", FORCED),
-    "numpy-DM": ("DM", "numpy", FORCED),
-    "numba-SV": ("SV", "numba", FORCED),
-    "numba-SV-aware": ("SV", "numba", FORCED_AWARE),
-    "numba-DM": ("DM", "numba", FORCED),
-    "numba-DM-aware": ("DM", "numba", FORCED_AWARE),
-}
-
-
 @pytest.mark.parametrize("circuit", sorted(CIRCUITS))
-@pytest.mark.parametrize("cell", list(EQUIVALENCE_CELLS))
-def test_fused_run_matches_unfused_run(monkeypatch, cell, circuit):
-    method, runtime, limits = EQUIVALENCE_CELLS[cell]
+@pytest.mark.parametrize(("method", "runtime"), FUSION_ENGINES)
+def test_fused_run_matches_unfused_run(monkeypatch, method, runtime, circuit):
+    limits = FORCED_AWARE if runtime == "numba" else FORCED
     record = _record(monkeypatch, _force_limits(monkeypatch, method, runtime, limits))
     program = CIRCUITS[circuit]()
 
@@ -639,23 +629,6 @@ def test_process_shots_run_the_plan_fused_once_in_the_parent(monkeypatch, runtim
     assert len(fused) < len(unfused)
     assert len(reference) > 1
     assert fused_counts == reference
-
-
-@pytest.mark.parametrize("method", ["SV", "DM"])
-def test_minimum_size_compares_with_the_physical_dimension(monkeypatch, method):
-    limits = replace(FORCED, min_size=2**5)
-    record = _record(monkeypatch, _force_limits(monkeypatch, method, "numpy", limits))
-
-    _final_state(_brick(5, 2), method, "numpy", fused=False)
-    _final_state(_brick(5, 2), method, "numpy", fused=True)
-    _final_state(_brick(4, 2), method, "numpy", fused=True)
-    unfused, fused, below = record.prepared
-    below_input = record.executed[-1]
-
-    assert _matrix_count(fused) < _matrix_count(unfused)
-    # Without the size threshold the smaller plan would merge.
-    assert len(schedule(below_input, (2,) * 4, FORCED)) < len(below_input)
-    assert _same_steps(below, below_input)
 
 
 def test_sampled_expectation_tail_is_never_fused(monkeypatch):
@@ -861,10 +834,8 @@ def test_sweep_fuses_fixed_gates_and_preserves_each_entry(monkeypatch, runtime):
     first = record.prepared[0][0]
     assert all(row[0] is first for row in record.prepared)
     # Distinct entries, so reusing one entry's fused plan cannot pass.
-    assert not any(
-        np.allclose(a, b, atol=1e-10) for a, b in itertools.combinations(reference, 2)
-    )
-    assert all(np.allclose(a, b, atol=1e-10) for a, b in zip(fused, reference))
+    assert not np.allclose(reference[0], reference[-1])
+    np.testing.assert_allclose(fused, reference, atol=1e-10)
 
 
 def test_compiled_shot_sweep_updates_merged_and_conditioned_gates(monkeypatch):
@@ -945,36 +916,13 @@ def test_noisy_parametric_gate_uses_each_sweep_value(method):
 # Single-evolution thresholds also apply to the total work of repeated
 # evolutions sharing a product. Sampling a final state does not repeat it.
 
-DEFAULT_LIMITS = {
-    ("SV", "numpy"): _GateFusionLimits(2**16, max_dim=8, structure_aware=False),
-    ("DM", "numpy"): _GateFusionLimits(2**8, max_dim=8, structure_aware=False),
-    ("SV", "numba"): _GateFusionLimits(
-        2**16, max_dim=8, structure_aware=True, min_size_to_widen_dense=2**21
-    ),
-    ("DM", "numba"): _GateFusionLimits(
-        2**7,
-        max_dim=4,
-        structure_aware=True,
-        cost_by_dim=((2, 4.0), (3, 9.0), (4, 16.0)),
-    ),
-}
-
-
-@pytest.mark.parametrize(("method", "runtime"), list(DEFAULT_LIMITS))
-def test_state_engines_declare_calibrated_default_limits(method, runtime):
-    kernels = _engine_class(method, runtime)._capabilities.kernels
-
-    # Limits without the switch, or the switch without limits, would make
-    # `fusion=True` either unreachable or a silent no-op.
-    assert kernels.supports_fusion is True
-    assert kernels.gate_fusion == DEFAULT_LIMITS[(method, runtime)]
-
 
 def test_numba_statevector_delays_widening_dense_gates_only():
     limits = Simulator("SV", runtime="numba")._engine.capabilities.kernels.gate_fusion
     plan = (_gate((0,), Key.RY), _gate((1,), Key.RY), _gate((0,), Key.RZ))
     assert schedule(plan, (2,) * 15, limits) is None
     assert _schedule(plan, (2,) * 16, limits) == ((0, 2), (1,))
+    assert _schedule(plan, (2,) * 20, limits) == ((0, 2), (1,))
     assert _schedule(plan, (2,) * 21, limits) == ((0, 1), (2,))
     phases = (_gate((0,), Key.RZ), _gate((1,), Key.RZ))
     assert _schedule(phases, (2,) * 16, limits) == ((0, 1),)

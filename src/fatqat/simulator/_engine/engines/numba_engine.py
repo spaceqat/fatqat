@@ -550,7 +550,7 @@ class NumbaSVEngine(_NdarrayEngine):
         # can now change one matrix, and earlier blocks can shift its position.
         rows, schedule = self._bind_batch(plan, context, policy)
         positions = (
-            schedule.varying
+            schedule.varying_positions
             if schedule is not None
             else tuple(
                 index
