@@ -272,6 +272,21 @@ def _apply_channel_step(
         scale = 1.0 / sqrt(weights[chosen])
 
     kraus_start = chosen * d * d + kra_start
+    if d == 2:
+        # A diagonal qubit branch (e.g. no jump under amplitude damping)
+        # needs only its two factors. Match _classify_matrix after scaling,
+        # including its dense fallback for a row of zeros.
+        k00 = ch_kra_flat[kraus_start] * scale
+        k01 = ch_kra_flat[kraus_start + 1] * scale
+        k10 = ch_kra_flat[kraus_start + 2] * scale
+        k11 = ch_kra_flat[kraus_start + 3] * scale
+        if k01 == 0.0 and k10 == 0.0 and k00 != 0.0 and k11 != 0.0:
+            stride = offsets[1]
+            for start in range(0, size, 2 * stride):
+                for j in range(start, start + stride):
+                    state[j] *= k00
+                    state[j + stride] *= k11
+            return
     operator = np.empty((d, d), dtype=np.complex128)
     for a in range(d):
         for b in range(d):
