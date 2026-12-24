@@ -451,21 +451,27 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
                         rng,
                         state_requested=state_requested,
                     )
-            outcome_keys, outcome_counts = outcomes or (None, None)
-            state = self.export_state() if state_requested else None
-            classical_state = None
-            if context.request.final_classical_state:
-                # Copy so later execution cannot change the returned digits.
-                assert self._evolution_state is not None
-                classical_state = deepcopy(self._evolution_state.classical)
-                if classical_state.clbits is None:
-                    classical_state.clbits = [0] * context.n_clbits
-            return RawResult(
-                outcome_keys=outcome_keys,
-                outcome_counts=outcome_counts,
-                state=state,
-                classical_state=classical_state,
-            )
+            return self._collect_result(context, outcomes)
+
+    def _collect_result(
+        self, context: _RunContext, outcomes: tuple[np.ndarray, np.ndarray] | None
+    ) -> RawResult[QuantumDataT]:
+        """Collect the requested outputs from the current evolution."""
+        outcome_keys, outcome_counts = outcomes or (None, None)
+        state = self.export_state() if context.request.final_state else None
+        classical_state = None
+        if context.request.final_classical_state:
+            # Copy so later execution cannot change the returned digits.
+            assert self._evolution_state is not None
+            classical_state = deepcopy(self._evolution_state.classical)
+            if classical_state.clbits is None:
+                classical_state.clbits = [0] * context.n_clbits
+        return RawResult(
+            outcome_keys=outcome_keys,
+            outcome_counts=outcome_counts,
+            state=state,
+            classical_state=classical_state,
+        )
 
     def execute_worker_shots(
         self,

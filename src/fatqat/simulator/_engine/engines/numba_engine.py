@@ -522,6 +522,11 @@ class NumbaSVEngine(_NdarrayEngine):
                 n_clbits=context.n_clbits,
                 policy=policy,
             )
+            # A measurement-free state is already final. Validate a supplied
+            # seed once, since there will be no per-entry sampling generator.
+            sample = bool(payload.sampling.plan) or context.request.counts
+            if not sample and context.seed is not None:
+                np.random.SeedSequence(context.seed)
             n_entries = payload.batch.values.shape[0]
             chunk = max(1, _BATCH_STATE_BYTES // (16 * prod(context.system_dims)))
             for start in range(0, n_entries, chunk):
@@ -533,12 +538,16 @@ class NumbaSVEngine(_NdarrayEngine):
                         initial_state=initial_state,
                     )
                 for state in states:
-                    yield super().execute_payload(
-                        context,
-                        payload.sampling,
-                        policy,
-                        initial_state=EvolutionState(state, initial_state.classical),
-                    )
+                    evolved = EvolutionState(state, initial_state.classical)
+                    if sample:
+                        yield super().execute_payload(
+                            context, payload.sampling, policy, initial_state=evolved
+                        )
+                    else:
+                        self.initialize(
+                            context.system_dims, context.n_clbits, initial_state=evolved
+                        )
+                        yield self._collect_result(context, None)
             return
 
         if policy.workflow != "numba_trajectories":

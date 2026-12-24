@@ -50,7 +50,7 @@ def _rotation_template():
 
 def test_scalar_parameter_sweep_returns_ordered_results():
     theta = fq.Parameter("theta")
-    program = fq.Program(1)
+    program = fq.Program(1, 1)
     program.add(ops.RX(theta), 0)
     values = np.array([0.0, np.pi / 2, np.pi])
 
@@ -60,7 +60,11 @@ def test_scalar_parameter_sweep_returns_ordered_results():
             program,
             {theta: values},
             shots=0,
-            result_config={"counts": False, "final_state": True},
+            result_config={
+                "counts": False,
+                "final_state": True,
+                "final_classical_state": True,
+            },
         )
         .result()
     )
@@ -69,6 +73,10 @@ def test_scalar_parameter_sweep_returns_ordered_results():
     assert len(results) == len(values)
     assert np.allclose(results[0].get_statevector(), [1, 0])
     assert np.allclose(np.abs(results[2].get_statevector()), [0, 1])
+    # Even without measurements, each row owns its classical digits.
+    digits = [result.get_classical_state().clbits for result in results]
+    digits[0][0] = 1
+    assert digits == [[1], [0], [0]]
 
 
 def test_sweep_returns_each_rows_final_classical_state():
