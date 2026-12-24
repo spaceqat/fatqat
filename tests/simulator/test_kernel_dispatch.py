@@ -446,9 +446,8 @@ def test_contiguous_run_walk_matches_coset_walk(dims, targets, kind):
 @pytest.mark.parametrize(
     ("method", "num_qubits"), [("statevector", 16), ("density_matrix", 8)]
 )
-def test_prepared_matrix_operands_match_numpy_runtime(method, num_qubits):
-    # Exercise reordered permutations and a diagonal with unchanged rows
-    # interleaved among the nontrivial factors of its superoperator.
+def test_permutations_and_controlled_phase_match_numpy_runtime(method, num_qubits):
+    # CPhase leaves nonconsecutive rows of the superoperator unchanged.
     rng = np.random.default_rng(5)
     program = fq.Program(num_qubits)
     for q in range(num_qubits):

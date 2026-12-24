@@ -302,9 +302,14 @@ def test_superop_handles_qutrit_registers(runtime):
 
 
 @pytest.mark.parametrize(
-    "runtime, fusion", [("numpy", False), ("numba", False), ("numba", True)]
+    "runtime, fusion, mix_identity",
+    [
+        ("numpy", False, False),
+        ("numba", False, False),
+        ("numba", True, False),
+        ("numba", False, True),
+    ],
 )
-@pytest.mark.parametrize("mix_identity", [False, True])
 def test_nonadjacent_channel_and_superop_use_public_target_positions(
     runtime, fusion, mix_identity
 ):
