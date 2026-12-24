@@ -220,45 +220,53 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
         A plan without parametric steps is a batch of one; a value-injected
         sweep plan has one entry per set of parameter values. Results are
         yielded in batch order as each entry finishes, so a caller that
-        consumes them one at a time keeps one entry's state alive. The policy
-        reads only step kinds and run settings, so it is planned once from the
-        first entry; each bound plan then executes like an ordinary plan.
+        consumes them one at a time keeps one entry's state alive. Select the
+        workflow from the original plan before any execution optimizations.
         """
-        policy: ExecutionPolicy | None = None
-        for bound in _bind_parameter_batch(plan, context.system_dims):
-            if policy is None:
-                policy = self._select_policy(
-                    bound,
-                    context=context,
-                    simulation_config=simulation_config,
-                    initial_state=initial_state,
-                )
-            yield self._dispatch_by_shot_strategy(
-                self._apply_gate_fusion(bound, context, policy),
-                context,
-                policy,
-                initial_state,
-            )
+        policy = self._select_policy(
+            plan,
+            context=context,
+            simulation_config=simulation_config,
+            initial_state=initial_state,
+        )
+        yield from self._execute_batch(plan, context, policy, initial_state)
 
-    def _apply_gate_fusion(
+    def _execute_batch(
         self,
         plan: tuple[ResolvedStep, ...],
         context: _RunContext,
         policy: ExecutionPolicy,
-    ) -> tuple[ResolvedStep, ...]:
-        """Merge runs of adjacent gates in a bound plan into fewer matrix steps.
+        initial_state: EvolutionState[QuantumDataT],
+    ) -> Iterator[RawResult[QuantumDataT]]:
+        """Dispatch effective plans in the parent, before any shot workers."""
+        rows, _ = self._bind_batch(plan, context, policy)
+        for bound in rows:
+            yield self._dispatch_by_shot_strategy(bound, context, policy, initial_state)
 
-        Runs only when ``policy.fusion`` is set and the engine declares gate
-        fusion limits; otherwise returns ``plan`` itself. Each bound entry is
-        fused once here, before shot dispatch, so worker processes receive the
-        fused plan and continued tails are never fused. Limits compare with the
-        physical dimensions, also for density matrices.
-        """
-        limits = self.capabilities.kernels.gate_fusion
-        if not policy.fusion or limits is None:
-            return plan
+    def _bind_batch(
+        self,
+        plan: tuple[ResolvedStep, ...],
+        context: _RunContext,
+        policy: ExecutionPolicy,
+    ) -> tuple[Iterator[tuple[ResolvedStep, ...]], fusion.FusionPlan | None]:
+        """Bind rows against one optional schedule shared by all dispatch routes."""
         dims = context.system_dims
-        return fusion.fuse_blocks(plan, fusion.schedule(plan, dims, limits), dims)
+        rows = _bind_parameter_batch(plan, dims)
+        if not policy.fusion:
+            return rows, None
+        schedule = fusion.prepare(
+            plan,
+            dims,
+            self.capabilities.kernels,
+            repetitions=(
+                context.shots
+                if policy.execution_path == "per_shot" and context.request.counts
+                else 1
+            ),
+        )
+        if schedule is None:
+            return rows, None
+        return schedule.apply(rows, dims), schedule
 
     def continue_from_states(
         self,

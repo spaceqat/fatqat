@@ -687,29 +687,45 @@ def test_replay_revalidates_targets_after_substitution():
         )
 
 
-def test_compiled_sweep_formulas_match_numpy_runtime():
+@pytest.mark.parametrize("fusion", [False, True])
+def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     # Every built-in parametric gate, including constant fields, U2's fixed
     # theta, and qutrit subspace rotations, bound inside the compiled sweep.
     a, b, c = fq.Parameter("a"), fq.Parameter("b"), fq.Parameter("c")
     qubits = fq.QuantumRegister(2)
     qutrit = fq.QuantumRegister(1, dim=3)
     program = fq.Program([qubits, qutrit])
-    program.add(ops.RX(a), qubits[0])
-    program.add(ops.RY(b), qubits[1])
     program.add(ops.RZ(c), qubits[0])
+    program.add(ops.RY(b), qubits[1])
+    program.add(ops.RX(a), qubits[0])
     program.add(ops.Phase(a), qubits[1])
     program.add(ops.U(a, b, 0.3), qubits[0])
     program.add(ops.U1(b), qubits[1])
     program.add(ops.U2(a, c), qubits[0])
     program.add(ops.U3(c, a, b), qubits[1])
     program.add(ops.CPhase(b), (qubits[0], qubits[1]))
+    program.add(ops.RZ(b), qubits[0])
+    program.add(ops.Phase(c), qubits[0])
+    # Only the phase on the target depends on the parity of the pair.
+    control, target = qubits[1], qubits[0]
+    program.add(ops.CX, (control, target))
+    program.add(ops.Phase(b), control)
+    program.add(ops.CX, (control, target))
     program.add(ops.SubspaceRX(a, (0, 2)), qutrit[0])
+    program.add(ops.RZ(a), target)
     program.add(ops.SubspaceRY(b, (1, 2)), qutrit[0])
+    program.add(ops.CX, (control, target))
     program.add(ops.SubspaceRZ(c, (0, 1)), qutrit[0])
     values = np.random.default_rng(4).uniform(-np.pi, np.pi, (3, 5))
     bindings = {a: values[0], b: values[1], c: values[2]}
 
-    swept = Simulator("SV").run_sweep(program, bindings, **_STATE_ONLY).result()
+    swept = (
+        Simulator("SV")
+        .run_sweep(
+            program, bindings, execution_config={"fusion": fusion}, **_STATE_ONLY
+        )
+        .result()
+    )
     reference = (
         Simulator("SV", runtime="numpy").run_sweep(program, bindings, **_STATE_ONLY)
     ).result()

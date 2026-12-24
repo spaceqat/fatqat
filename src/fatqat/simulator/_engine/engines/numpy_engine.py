@@ -152,7 +152,7 @@ class NumpySVEngine(_NdarrayEngine):
             thread_capacity=1,
             supports_fusion=True,
             gate_fusion=_GateFusionLimits(
-                min_size=2**20, max_dim=8, structure_aware=False
+                min_size=2**16, max_dim=8, structure_aware=False
             ),
         ),
         supports_process_shots=True,
@@ -221,8 +221,10 @@ class NumpyDMEngine(_NdarrayEngine):
             supports_kernel_threads=False,
             thread_capacity=1,
             supports_fusion=True,
+            # Each gate contracts both sides of the density matrix. Below
+            # eight qubits, embedding a short chain can cost more than it saves.
             gate_fusion=_GateFusionLimits(
-                min_size=2**10, max_dim=8, structure_aware=False
+                min_size=2**8, max_dim=8, structure_aware=False
             ),
         ),
         supports_process_shots=True,

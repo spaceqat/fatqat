@@ -119,6 +119,14 @@ assert np.allclose(states["numpy"], states["numba"])
 Measure a representative circuit with the same method and result request.
 For startup latency, time the first call in a fresh Python process separately.
 
+## Try gate fusion
+
+For circuits with repeated rotations, try `execution_config={"fusion": True}`.
+Combining rotations on the same qubit can save passes over the state.
+Fusion is off by default because preparation can outweigh the savings.
+See the [Simulator API](../api/simulator.md#runtime-and-execution) for
+supported methods and ordering guarantees.
+
 ## Sweep parameters without rebuilding
 
 Parameter scans and variational algorithms repeatedly run the same circuit

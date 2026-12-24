@@ -179,7 +179,12 @@ class _SuperoperatorCache:
             return cached[1]
         if isinstance(step, ApplyMatrixStep):
             m = np.ascontiguousarray(step.matrix, dtype=np.complex128)
-            superop = np.kron(m, m.conj())
+            # Interleave the ket and bra indices of these square gates to
+            # form kron(M, conj(M)) without the general np.kron setup.
+            size = m.shape[0] ** 2
+            superop = (m[:, None, :, None] * m.conj()[None, :, None, :]).reshape(
+                size, size
+            )
             declared_dense = _KERNEL_SPECS.get(step.kernel_key) == _DENSE
         else:
             superop = _kraus_superop_kernel(_kraus_stack(step.kraus_ops))

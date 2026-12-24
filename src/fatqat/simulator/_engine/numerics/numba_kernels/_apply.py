@@ -87,6 +87,31 @@ def _apply_dense_range(
     local_dim = offsets.shape[0]
     counter = np.empty(comp_strides.shape[0], dtype=np.int64)
     base = _spread_base(start, comp_strides, comp_dims, counter)
+    # Unroll the two- and four-term dot products in column order. Holding
+    # the inputs in local variables lets us write in place without scratch.
+    if local_dim == 2:
+        a, b = offsets[0], offsets[1]
+        for _ in range(start, end):
+            x, y = state[base + a], state[base + b]
+            state[base + a] = 0j + matrix[0, 0] * x + matrix[0, 1] * y
+            state[base + b] = 0j + matrix[1, 0] * x + matrix[1, 1] * y
+            base = _advance_base(base, comp_strides, comp_dims, counter)
+        return
+    if local_dim == 4:
+        a, b, c, d = offsets[0], offsets[1], offsets[2], offsets[3]
+        for _ in range(start, end):
+            x, y = state[base + a], state[base + b]
+            z, w = state[base + c], state[base + d]
+            for r in range(4):
+                state[base + offsets[r]] = (
+                    0j
+                    + matrix[r, 0] * x
+                    + matrix[r, 1] * y
+                    + matrix[r, 2] * z
+                    + matrix[r, 3] * w
+                )
+            base = _advance_base(base, comp_strides, comp_dims, counter)
+        return
     updated = np.empty(local_dim, dtype=np.complex128)
     for _ in range(start, end):
         for r in range(local_dim):
@@ -214,17 +239,37 @@ def _apply_dense_tile(
     `_apply_dense_range`, so both walks give bit-identical results.
     """
     local_dim = offsets.shape[0]
-    for r in range(local_dim):
-        row = scratch[r]
-        coefficient = matrix[r, 0]
-        source = first + offsets[0]
-        for j in range(width):
-            row[j] = (0.0 + 0.0j) + coefficient * state[source + j]
-        for c in range(1, local_dim):
-            coefficient = matrix[r, c]
-            source = first + offsets[c]
+    # Unroll the same sums over contiguous views so LLVM can vectorize
+    # across cosets and write each scratch element only once.
+    if local_dim == 2:
+        x = state[first + offsets[0] : first + offsets[0] + width]
+        y = state[first + offsets[1] : first + offsets[1] + width]
+        for r in range(2):
+            a, b = matrix[r, 0], matrix[r, 1]
             for j in range(width):
-                row[j] += coefficient * state[source + j]
+                scratch[r, j] = 0j + a * x[j] + b * y[j]
+    elif local_dim == 4:
+        x = state[first + offsets[0] : first + offsets[0] + width]
+        y = state[first + offsets[1] : first + offsets[1] + width]
+        z = state[first + offsets[2] : first + offsets[2] + width]
+        w = state[first + offsets[3] : first + offsets[3] + width]
+        for r in range(4):
+            a, b = matrix[r, 0], matrix[r, 1]
+            c, d = matrix[r, 2], matrix[r, 3]
+            for j in range(width):
+                scratch[r, j] = 0j + a * x[j] + b * y[j] + c * z[j] + d * w[j]
+    else:
+        for r in range(local_dim):
+            row = scratch[r]
+            coefficient = matrix[r, 0]
+            source = first + offsets[0]
+            for j in range(width):
+                row[j] = (0.0 + 0.0j) + coefficient * state[source + j]
+            for c in range(1, local_dim):
+                coefficient = matrix[r, c]
+                source = first + offsets[c]
+                for j in range(width):
+                    row[j] += coefficient * state[source + j]
     for r in range(local_dim):
         row = scratch[r]
         target = first + offsets[r]
@@ -320,6 +365,76 @@ def _apply_contiguous_range(
             position = 0
 
 
+@njit(cache=True)
+def _permutation_swaps(
+    columns, values, offsets
+) -> np.ndarray | None:  # pragma: no cover - compiled by Numba
+    """Decompose an unphased permutation into swaps of physical offsets."""
+    # A sweep can fold a varying phase into a permutation at binding time.
+    for value in values:
+        if value != 1:
+            return None
+    # Classification checks rows. A repeated column would overwrite an
+    # input that another row still needs, so keep the gather path for it.
+    pending = np.zeros(columns.shape[0], dtype=np.bool_)
+    for col in columns:
+        if pending[col]:
+            return None
+        pending[col] = True
+
+    # Follow each cycle in output-to-input order. A cycle of length k
+    # needs k - 1 exchanges, so fixed points cost no state accesses.
+    swaps = np.empty((columns.shape[0], 2), dtype=np.int64)
+    count = 0
+    for first in range(columns.shape[0]):
+        if not pending[first]:
+            continue
+        row = first
+        while True:
+            pending[row] = False
+            col = columns[row]
+            if col == first:
+                break
+            swaps[count, 0] = offsets[row]
+            swaps[count, 1] = offsets[col]
+            count += 1
+            row = col
+    return swaps[:count]
+
+
+@njit(cache=True)
+def _apply_swap_range(
+    state, swaps, comp_strides, comp_dims, start, end
+) -> None:  # pragma: no cover - compiled by Numba
+    """Apply the swaps in place, traversing each thread's cosets once."""
+    count, run = _contiguous_run(comp_strides, comp_dims)
+    strides = comp_strides[count:]
+    dims = comp_dims[count:]
+    counter = np.empty(strides.shape[0], dtype=np.int64)
+    base = _spread_base(start // run, strides, dims, counter)
+    if run == 1:
+        for _ in range(start, end):
+            for i in range(swaps.shape[0]):
+                a, b = base + swaps[i, 0], base + swaps[i, 1]
+                state[a], state[b] = state[b], state[a]
+            base = _advance_base(base, strides, dims, counter)
+        return
+
+    position = start % run
+    while start < end:
+        width = min(run - position, end - start)
+        first = base + position
+        for i in range(swaps.shape[0]):
+            left, right = first + swaps[i, 0], first + swaps[i, 1]
+            x = state[left : left + width]
+            y = state[right : right + width]
+            for j in range(width):
+                x[j], y[j] = y[j], x[j]
+        start += width
+        position = 0
+        base = _advance_base(base, strides, dims, counter)
+
+
 # --- coset-range dispatch ---
 
 
@@ -347,6 +462,21 @@ def _apply_resolved_range(
     small dense gates whose runs allow a full tile, in a range long enough for
     it, use `_apply_contiguous_range` instead, which gives the same amplitudes.
     """
+    # Controlled phases leave the leading basis states unchanged. Keep
+    # the full coset layout and visit just the suffix in both walks.
+    if code == _DIAGONAL and values[0] == 1:
+        first = 1
+        while first < values.size and values[first] == 1:
+            first += 1
+        if first == values.size:
+            return
+        values = values[first:]
+        offsets = offsets[first:]
+    if code == _PERMUTATION:
+        swaps = _permutation_swaps(columns, values, offsets)
+        if swaps is not None:
+            _apply_swap_range(state, swaps, comp_strides, comp_dims, start, end)
+            return
     if (
         code in (_DIAGONAL, _PERMUTATION)
         or code == _DENSE

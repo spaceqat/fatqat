@@ -540,16 +540,16 @@ class Simulator:
                   configuration validation always raise directly. Engine
                   planning errors follow this option.
                 - ``"fusion"`` (``bool``, default ``False``): ``True`` allows
-                  the engine to merge compatible adjacent operations. It is
+                  the engine to merge compatible operations. It is
                   accepted for ``statevector`` and ``density_matrix`` on
                   either runtime, and for ``unitary`` and ``superop`` on
-                  Numba; NumPy rejects it for ``unitary`` and ``superop``.
-                  The engine may skip merging, for example on a small system.
-                  Merging follows program order and does not reorder gates.
-                  One merged matrix spans only a few qubits. On a wider
-                  register, gates on the same qubits merge best when they are
-                  adjacent: write ``RX(q0), RZ(q0), RX(q1), RZ(q1), ...``
-                  rather than ``RX(q0), RX(q1), ..., RZ(q0), RZ(q1), ...``.
+                  Numba. NumPy rejects it for ``unitary`` and ``superop``.
+                  State evolution may group gates across intervening gates
+                  on disjoint targets. Gates on each subsystem keep their
+                  order. Measurements, resets, noise channels, classical
+                  conditions and custom operation callbacks separate groups.
+                  The engine may skip merging when little work would be
+                  saved. Rounding and individual samples can change.
                   It is rejected when the run tracks atom occupancy, so
                   ``AtomArraySimulator`` always rejects it. Do not use it with
                   a custom operation that enables occupancy during the run.

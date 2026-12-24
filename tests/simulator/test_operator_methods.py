@@ -414,7 +414,7 @@ def test_column_kernel_matches_the_per_gate_kernels_bit_for_bit(method, no_fusio
     n_clbits = sum(register.size for register in program.classical_registers)
     engine.initialize(system_dims, n_clbits)
     generator = np.random.default_rng(0)
-    for step in nb._fuse_gate_channels(plan) if method == "superop" else plan:
+    for step in plan:
         if isinstance(step, nb.ApplyMatrixStep):
             engine.apply(step)
         else:

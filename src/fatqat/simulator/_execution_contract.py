@@ -165,25 +165,31 @@ class _TrajectoryCapabilities:
 
 @dataclass(frozen=True, slots=True)
 class _GateFusionLimits:
-    """Engine-declared bounds for merging adjacent gate steps into one matrix.
+    """Engine-declared bounds for merging compatible gate steps into one matrix.
 
     Engines and tests build these values directly, so fields are not
     validated.
 
     Attributes:
-        min_size: Smallest ``prod(system_dims)`` at which steps are merged.
+        min_size: Minimum physical dimension times the number of evolutions
+            sharing a product. Deferred sampling counts as one evolution.
         max_dim: Largest local Hilbert dimension of a merged target set.
-        structure_aware: Merge only gates in the same structure class:
-            dense with dense, or diagonal and permutation together.
-        cost_by_dim: ``(local dimension, cost)`` pairs. When set, a merge
+        structure_aware: A dense block can absorb diagonal or permutation
+            gates on the same targets. Once it can no longer widen, it can
+            also absorb them on a subset of its targets.
+        cost_by_dim: Relative dense pass costs by local dimension. A merge
             must be strictly cheaper than applying both parts, and a missing
-            dimension blocks the merge. A tuple keeps the value hashable.
+            dimension blocks the merge. With structure awareness, diagonal
+            and permutation passes have constant cost and bypass this table.
+        min_size_to_widen_dense: Minimum effective size for joining dense
+            gates on different targets. Structured blocks can still widen.
     """
 
     min_size: int
     max_dim: int
     structure_aware: bool
     cost_by_dim: tuple[tuple[int, float], ...] | None = None
+    min_size_to_widen_dense: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,11 +202,15 @@ class _KernelCapabilities:
     # Runtime thread-pool ceiling, independent of the caller's active mask.
     # Current Numba kernel and compiled-shot execution share this pool.
     thread_capacity: int
-    # Plan materialization can combine compatible adjacent operations.
+    # Plan materialization can combine compatible operations.
     # This does not enable or disable compiled multi-shot execution.
     supports_fusion: bool
-    # Step-level gate fusion bounds; None leaves bound plans unfused.
+    # Bounds on gate runs, independent of gate/channel composition.
     gate_fusion: _GateFusionLimits | None = None
+    # Fold a gate into a following Kraus channel on identical ordered targets.
+    # Only deterministic channel engines opt in. Where present, the gate
+    # width limit also bounds the cost of each Kraus product.
+    fuse_gate_channels: bool = False
 
 
 @dataclass(frozen=True, slots=True)

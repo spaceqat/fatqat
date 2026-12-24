@@ -148,20 +148,22 @@ def test_sweep_keeps_fixed_resolutions_and_releases_replaced_rows(monkeypatch, m
         assert np.allclose(getattr(result, accessor)(), getattr(reference, accessor)())
 
 
-def test_dm_sweep_reuses_fixed_noisy_gate_with_fusion(monkeypatch):
+@pytest.mark.parametrize("method", ["density_matrix", "superop"])
+def test_fused_sweep_reuses_only_the_fixed_noisy_gate(monkeypatch, method):
     pytest.importorskip("numba")
     from fatqat.simulator._engine.numerics.numba_kernels import _matrix_cache
 
     noise = fq.NoiseModel()
     noise.add(fq.noise.AmplitudeDamping(p=0.2), operation=ops.H)
+    noise.add(fq.noise.AmplitudeDamping(p=0.25), operation=ops.RY)
     theta = fq.Parameter("theta")
     program = fq.Program(1)
     program.add(ops.H, 0)
     program.add(ops.RY(theta), 0)
-    angles = [0.1, 0.4, 0.7]
+    angles = [0.0, 0.4, np.pi]
     options = {"shots": 0, "result_config": {"counts": False, "final_state": True}}
-    reference = Simulator("DM", runtime="numpy", noise=noise)
-    backend = Simulator("DM", runtime="numba", noise=noise)
+    reference = Simulator(method, runtime="numpy", noise=noise)
+    backend = Simulator(method, runtime="numba", noise=noise)
     build = _matrix_cache._kraus_superop_kernel
     builds = 0
 
@@ -174,11 +176,13 @@ def test_dm_sweep_reuses_fixed_noisy_gate_with_fusion(monkeypatch):
     rows = backend.run_sweep(
         program, {theta: angles}, execution_config={"fusion": True}, **options
     ).result()
-    assert builds == 1
+    # The noisy H is fixed, while every RY has a different angle.
+    assert builds == 1 + len(angles)
+    accessor = f"get_{method}"
     for angle, row in zip(angles, rows, strict=True):
         expected = reference.run(program.assign_parameters({theta: angle}), **options)
-        assert np.allclose(
-            row.get_density_matrix(), expected.result().get_density_matrix()
+        np.testing.assert_allclose(
+            getattr(row, accessor)(), getattr(expected.result(), accessor)(), atol=1e-12
         )
 
 
