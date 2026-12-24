@@ -593,6 +593,15 @@ def _apply_resolved_parallel(
 
 
 @njit(cache=True)
+def _has_two_entries_per_row(indptr) -> bool:  # pragma: no cover - compiled by Numba
+    """Check the CSR row lengths, since a total of 2D can hide empty rows."""
+    for r in range(indptr.size - 1):
+        if indptr[r + 1] - indptr[r] != 2:
+            return False
+    return True
+
+
+@njit(cache=True)
 def _apply_sparse_range(
     state, indptr, indices, data, offsets, comp_strides, comp_dims, start, end
 ) -> None:  # pragma: no cover - compiled by Numba
@@ -600,8 +609,22 @@ def _apply_sparse_range(
     local_dim = offsets.shape[0]
     counter = np.empty(comp_strides.shape[0], dtype=np.int64)
     base = _spread_base(start, comp_strides, comp_dims, counter)
-    gathered = np.empty(local_dim, dtype=np.complex128)
     updated = np.empty(local_dim, dtype=np.complex128)
+    # Pauli noise after a permutation can leave two entries per row.
+    # Resolve both offsets once per range and skip the input gather.
+    if indices.size == 2 * local_dim and _has_two_entries_per_row(indptr):
+        sources = offsets[indices]
+        for _ in range(start, end):
+            for r in range(local_dim):
+                k = 2 * r
+                x = state[base + sources[k]]
+                y = state[base + sources[k + 1]]
+                updated[r] = 0j + data[k] * x + data[k + 1] * y
+            for r in range(local_dim):
+                state[base + offsets[r]] = updated[r]
+            base = _advance_base(base, comp_strides, comp_dims, counter)
+        return
+    gathered = np.empty(local_dim, dtype=np.complex128)
     for _ in range(start, end):
         for c in range(local_dim):
             gathered[c] = state[base + offsets[c]]
