@@ -378,7 +378,7 @@ def _phases(rng, size):
         ((2,) * 8, (3, 6), "permutation"),  # also checked in address order
         ((2,) * 10, (3, 6, 8), "cycles"),  # disjoint cycles and fixed points
         ((256, 64), (1,), "permutation"),  # wide gate: tiles narrower than runs
-        ((3, 3, 2, 3, 2), (2,), "dense"),  # mixed-radix run of 9
+        ((3, 3, 3, 2, 2), (2,), "dense"),  # qutrit dot over a mixed-radix run of 9
         ((2, 2, 2, 3, 3), (3, 4), "diagonal"),
     ],
 )

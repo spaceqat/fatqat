@@ -112,15 +112,16 @@ def _apply_dense_range(
                 )
             base = _advance_base(base, comp_strides, comp_dims, counter)
         return
-    updated = np.empty(local_dim, dtype=np.complex128)
+    # Gather the target amplitudes once and reuse them for each output.
+    inputs = np.empty(local_dim, dtype=np.complex128)
     for _ in range(start, end):
+        for c in range(local_dim):
+            inputs[c] = state[base + offsets[c]]
         for r in range(local_dim):
             acc = 0.0 + 0.0j
             for c in range(local_dim):
-                acc += matrix[r, c] * state[base + offsets[c]]
-            updated[r] = acc
-        for r in range(local_dim):
-            state[base + offsets[r]] = updated[r]
+                acc += matrix[r, c] * inputs[c]
+            state[base + offsets[r]] = acc
         base = _advance_base(base, comp_strides, comp_dims, counter)
 
 
