@@ -166,7 +166,8 @@ def _apply_permutation_range(
 # - `_MIN_RUN_LENGTH`: shorter tiles leave too little work to vectorize.
 # - `_MAX_RUN_DENSE_DIM`: a dense row costs ``D`` multiply-adds per amplitude
 #   in either walk, so for larger ``D`` the arithmetic dominates and the extra
-#   scratch traffic no longer pays off.
+#   scratch traffic no longer pays off. Eight-row products have a separate
+#   vectorized walk in `_apply_dense_eight_range`.
 # - `_RUN_TILE`: runs are split into tiles of at most this many cosets.
 # - `_RUN_ORDER_MIN_SIZE`: permutations are relabelled into address order
 #   (`_run_walk_order`) only for states of at least this many amplitudes
@@ -365,6 +366,75 @@ def _apply_contiguous_range(
             position = 0
 
 
+@njit(cache=True, inline="always")
+def _apply_dense_eight_tile(
+    state, matrix, offsets, scratch, first, width
+) -> None:  # pragma: no cover - compiled by Numba
+    """Compute eight-term dots across contiguous cosets in column order."""
+    # Separate contiguous views let LLVM vectorize across cosets. Preserve
+    # the scalar sum order and buffer every row before overwriting inputs.
+    x0 = state[first + offsets[0] : first + offsets[0] + width]
+    x1 = state[first + offsets[1] : first + offsets[1] + width]
+    x2 = state[first + offsets[2] : first + offsets[2] + width]
+    x3 = state[first + offsets[3] : first + offsets[3] + width]
+    x4 = state[first + offsets[4] : first + offsets[4] + width]
+    x5 = state[first + offsets[5] : first + offsets[5] + width]
+    x6 = state[first + offsets[6] : first + offsets[6] + width]
+    x7 = state[first + offsets[7] : first + offsets[7] + width]
+    for r in range(8):
+        a0, a1 = matrix[r, 0], matrix[r, 1]
+        a2, a3 = matrix[r, 2], matrix[r, 3]
+        a4, a5 = matrix[r, 4], matrix[r, 5]
+        a6, a7 = matrix[r, 6], matrix[r, 7]
+        for j in range(width):
+            scratch[r, j] = (
+                0j
+                + a0 * x0[j]
+                + a1 * x1[j]
+                + a2 * x2[j]
+                + a3 * x3[j]
+                + a4 * x4[j]
+                + a5 * x5[j]
+                + a6 * x6[j]
+                + a7 * x7[j]
+            )
+    for r in range(8):
+        target = first + offsets[r]
+        for j in range(width):
+            state[target + j] = scratch[r, j]
+
+
+@njit(cache=True)
+def _apply_dense_eight_range(
+    state, matrix, offsets, comp_strides, comp_dims, start, end
+) -> None:  # pragma: no cover - compiled by Numba
+    """Apply an eight-row matrix in tiles when the cosets are contiguous.
+
+    Keep the unrolled dot out of `_apply_contiguous_range`. Inlining it
+    there also slowed the four-row density-matrix path in benchmarks.
+    """
+    count, run = _contiguous_run(comp_strides, comp_dims)
+    tile, shortest = _run_tile(8, run)
+    if tile < _MIN_RUN_LENGTH or end - start < shortest:
+        _apply_dense_range(state, matrix, offsets, comp_strides, comp_dims, start, end)
+        return
+    strides, dims = comp_strides[count:], comp_dims[count:]
+    counter = np.empty(strides.size, dtype=np.int64)
+    scratch = np.empty((8, tile), state.dtype)
+    first_run = start // run
+    base = _spread_base(first_run, strides, dims, counter)
+    # A worker can start and stop inside a run.
+    for outer in range(first_run, (end - 1) // run + 1):
+        lo = max(0, start - outer * run)
+        hi = min(run, end - outer * run)
+        for position in range(lo, hi, tile):
+            width = min(tile, hi - position)
+            _apply_dense_eight_tile(
+                state, matrix, offsets, scratch, base + position, width
+            )
+        base = _advance_base(base, strides, dims, counter)
+
+
 @njit(cache=True)
 def _permutation_swaps(
     columns, values, offsets
@@ -459,8 +529,8 @@ def _apply_resolved_range(
     per output row. CSR uses ``columns`` and ``values`` for its nonzero entries,
     with ``indptr`` delimiting rows. Non-CSR representations omit ``indptr``;
     each kernel ignores operands it does not use. Diagonal, permutation, and
-    small dense gates whose runs allow a full tile, in a range long enough for
-    it, use `_apply_contiguous_range` instead, which gives the same amplitudes.
+    small dense gates use `_apply_contiguous_range` for long enough runs.
+    Eight-row dense matrices have their own walk with the same tile rules.
     """
     # Controlled phases leave the leading basis states unchanged. Keep
     # the full coset layout and visit just the suffix in both walks.
@@ -513,6 +583,10 @@ def _apply_resolved_range(
     elif code == _PERMUTATION:
         _apply_permutation_range(
             state, columns, values, offsets, comp_strides, comp_dims, start, end
+        )
+    elif offsets.shape[0] == 8:
+        _apply_dense_eight_range(
+            state, matrix, offsets, comp_strides, comp_dims, start, end
         )
     else:
         _apply_dense_range(state, matrix, offsets, comp_strides, comp_dims, start, end)

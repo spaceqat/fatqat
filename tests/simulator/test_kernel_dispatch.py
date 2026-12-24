@@ -373,6 +373,7 @@ def _phases(rng, size):
     [
         ((2,) * 8, (3,), "dense"),  # shortest qubit run that takes the run walk
         ((2,) * 8, (6, 4), "dense"),  # unordered targets, inner target between
+        ((2,) * 10, (8, 3, 6), "dense"),  # eight-term dot across a split run
         ((2,) * 8, (3, 6), "diagonal"),  # bit-reversed offsets
         ((2,) * 8, (3, 6), "permutation"),  # also checked in address order
         ((2,) * 10, (3, 6, 8), "cycles"),  # disjoint cycles and fixed points
