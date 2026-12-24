@@ -88,13 +88,35 @@ class _GateBlock:
     dense: bool
     varying: bool
 
-    def can_mix_fixed_and_varying(self, index: int, targets: frozenset[int]) -> bool:
-        """Keep fixed products reusable when combining gates across gaps."""
+    def can_mix_fixed_and_varying(
+        self,
+        index: int,
+        targets: frozenset[int],
+        plan: Sequence[ResolvedStep],
+        compiled: bool,
+    ) -> bool:
+        """Keep fixed products reusable and respect compiled matrix slots."""
+        if compiled:
+            # A fixed singleton can seed a product. Keep longer fixed
+            # products reusable, and never widen a formula's qubit slot.
+            if self.targets != targets or (not self.varying and len(self.indices) > 1):
+                return False
+            fixed = plan[index if self.varying else self.indices[0]]
+            return _is_fixed_factor(fixed)
         if self.indices[0] + len(self.indices) == index:
             return True
         # A varying block is rebuilt anyway. A fixed singleton has no
         # product to reuse. In either case, avoid widening across a gap.
         return targets <= self.targets and (self.varying or len(self.indices) == 1)
+
+
+def _is_fixed_factor(step: ResolvedStep) -> bool:
+    """Whether this matrix provides a dense qubit slot for a compiled product."""
+    return (
+        isinstance(step, ApplyMatrixStep)
+        and step.matrix.shape == (2, 2)
+        and _KERNEL_SPECS.get(step.kernel_key) == _DENSE
+    )
 
 
 def schedule(
@@ -117,8 +139,8 @@ def schedule(
     Non-gate steps, conditions, and reserved gate/channel pairs clear all
     dependencies.
 
-    With ``formula_max_dim``, the kernel binds formulas in separate blocks
-    up to that dimension. Their products save packing work even below the
+    With ``formula_max_dim``, the kernel binds formulas and fixed dense qubit
+    factors together. Only products with a formula are eligible below the
     threshold for fixed gates. A qubit phase enclosed by matching CX gates
     keeps its two values and applies them to the parity of the pair.
     """
@@ -152,7 +174,9 @@ def schedule(
             and _is_channel_pair(step, plan[index + 1], system_dims, limits)
         )
         varying = isinstance(step, ApplyParametricMatrixStep)
-        formula = varying and merge_formulas
+        formula = merge_formulas and (
+            varying or (not merge_gates and _is_fixed_factor(step))
+        )
         if pair or not (merge_gates or formula) or not _is_gate(step):
             latest.clear()
             trailing = None
@@ -175,7 +199,7 @@ def schedule(
             candidates = (previous, trailing)
 
         for block in candidates:
-            if block is None:
+            if block is None or not (merge_gates or block.varying or varying):
                 continue
             # An earlier block already covers all targets and cannot grow.
             # Folding a phase into the trailing block could let the next
@@ -185,8 +209,8 @@ def schedule(
                 or (dense and size < limits.min_size_to_widen_dense)
             ):
                 continue
-            if block.varying != varying and (
-                merge_formulas or not block.can_mix_fixed_and_varying(index, targets)
+            if block.varying != varying and not block.can_mix_fixed_and_varying(
+                index, targets, plan, merge_formulas
             ):
                 continue
             merged = block.targets | targets

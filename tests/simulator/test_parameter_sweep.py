@@ -695,8 +695,11 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     qubits = fq.QuantumRegister(2)
     qutrit = fq.QuantumRegister(1, dim=3)
     program = fq.Program([qubits, qutrit])
+    # Fixed dense factors before and between varying phases need a dense slot.
+    program.add(ops.SX, qubits[0])
     program.add(ops.RZ(c), qubits[0])
     program.add(ops.RY(b), qubits[1])
+    program.add(ops.H, qubits[1])
     program.add(ops.RX(a), qubits[0])
     program.add(ops.Phase(a), qubits[1])
     program.add(ops.U(a, b, 0.3), qubits[0])
@@ -705,6 +708,7 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     program.add(ops.U3(c, a, b), qubits[1])
     program.add(ops.CPhase(b), (qubits[0], qubits[1]))
     program.add(ops.RZ(b), qubits[0])
+    program.add(ops.SX, qubits[0])
     program.add(ops.Phase(c), qubits[0])
     # Only the phase on the target depends on the parity of the pair.
     control, target = qubits[1], qubits[0]
