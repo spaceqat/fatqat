@@ -117,6 +117,20 @@ def test_fast_path_counts_reproduce_the_confusion_rate(method):
     assert abs(counts.get("1", 0) / shots - 0.3) < 0.02
 
 
+@pytest.mark.parametrize("runtime", ["numpy", "numba"])
+def test_float32_readout_probabilities_can_be_sampled(runtime):
+    matrix = np.array([[0.9, 0.2], [0.1, 0.8]], dtype=np.float32)
+    noise = _readout_model(matrix)
+    counts = (
+        Simulator("SV", runtime=runtime, noise=noise)
+        .run(_measured_program(), shots=128, execution_config={"seed": 7})
+        .result()
+        .get_counts()
+    )
+
+    assert sum(counts.values()) == 128
+
+
 def test_specific_target_confuses_only_its_subsystem():
     # Always-FLIP readout pinned to q1, state |10>: q1 (true 0) reports 1,
     # and q0 (true 1) must report 1 unchanged - a leak of the confusion onto

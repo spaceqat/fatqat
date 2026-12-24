@@ -17,7 +17,9 @@ C_{r,t}=P(\text{reported}=r\mid\text{true}=t).
 $$
 
 Rows are reported digits and columns are true digits. Each column must
-therefore sum to 1. A qubit matrix
+therefore sum to 1 within NumPy's default tolerance. FATQAT normalizes each
+accepted column before storing the matrix, so small rounding errors in the
+input do not interfere with sampling. A qubit matrix
 
 $$
 C=\begin{pmatrix}
