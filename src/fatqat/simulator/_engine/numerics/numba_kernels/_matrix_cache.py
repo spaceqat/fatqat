@@ -16,7 +16,9 @@ from ....._backends.steps import (
 from ._channel import _kraus_stack, _kraus_superop_kernel
 from ._apply import (
     _DENSE,
+    _DIAGONAL,
     _PERMUTATION,
+    _RUN_ORDER_MIN_SIZE,
     _classify_matrix,
     _reorder_permutation,
     _run_walk_order,
@@ -24,30 +26,37 @@ from ._apply import (
 from .._gate_matrices import _KERNEL_SPECS
 
 
-def _prepared_permutation(
+def _prepared_operands(
     prepared: dict[int, tuple],
     step: ResolvedStep,
     layout: tuple,
+    code: int,
     columns: np.ndarray,
     values: np.ndarray,
 ) -> tuple[tuple, np.ndarray, np.ndarray]:
-    """Return a permutation's layout and operands with its run-walk row order.
+    """Prepare operands once per step and layout, pinning both objects.
 
-    A permutation whose rows are out of address order, and whose ranges can
-    take the run walk (`_run_walk_order`), gets relabelled offsets, columns,
-    and values; otherwise its own are returned. Cached in ``prepared`` per
-    step, pinning the step and the layout, so a new layout for the same step
-    is prepared again.
+    Permutations can visit rows in address order. Diagonal superoperators
+    use only offsets and factors, so unchanged rows can be omitted.
     """
     cached = prepared.get(id(step))
     if cached is not None and cached[0] is step and cached[1] is layout:
         return cached[2]
     offsets, _, _, num_cosets, n_chunks = layout
-    order = _run_walk_order(layout, num_cosets // max(1, n_chunks))
     operands = (layout, columns, values)
-    if order is not None:
-        offsets, columns, values = _reorder_permutation(order, offsets, columns, values)
-        operands = ((offsets, *layout[1:]), columns, values)
+    if code == _DIAGONAL:
+        # Equal ket and bra phases can leave scattered rows unchanged.
+        # Only filter exact ones. An identity retains the kernel's fast path.
+        active = (values != 1).nonzero()[0]
+        if 0 < active.size < values.size:
+            operands = ((offsets[active], *layout[1:]), columns, values[active])
+    else:
+        order = _run_walk_order(layout, num_cosets // max(1, n_chunks))
+        if order is not None:
+            offsets, columns, values = _reorder_permutation(
+                order, offsets, columns, values
+            )
+            operands = ((offsets, *layout[1:]), columns, values)
     prepared[id(step)] = (step, layout, operands)
     return operands
 
@@ -115,13 +124,13 @@ class _MatrixStructureCache:
         """Return a step's code with the layout and operands to apply it with.
 
         Adds the run walk's row order to a resolved permutation, once per step
-        and layout rather than per application (`_prepared_permutation`). Other
+        and layout rather than per application (`_prepared_operands`). Other
         structures are applied with the layout as it is.
         """
         code, columns, values = self.resolve(step)
         if code == _PERMUTATION:
-            layout, columns, values = _prepared_permutation(
-                self._prepared, step, layout, columns, values
+            layout, columns, values = _prepared_operands(
+                self._prepared, step, layout, code, columns, values
             )
         return code, layout, columns, values
 
@@ -132,7 +141,7 @@ class _SuperoperatorCache:
     Per-step resolutions (matrix/code/columns/values/sparse) are keyed by
     ``id(step)`` and pin the source step so recycled identities cannot alias.
     Resolutions depend only on frozen gate/channel payloads, not system dimensions;
-    `prepare` adds layout-dependent run-walk operands for permutations.
+    `prepare` also caches layout-dependent permutation and diagonal operands.
     Trajectory initialization deliberately keeps them so each shot reuses the
     once-per-plan construction and classification. Preparing the next payload
     prunes steps it no longer uses through ``retain``.
@@ -206,13 +215,17 @@ class _SuperoperatorCache:
     ) -> tuple[np.ndarray, int, tuple, np.ndarray, np.ndarray, tuple | None]:
         """Return a step's super-operator resolution with the layout to apply it.
 
-        Adds the run walk's row order to a permutation once per step and
-        layout, as `_MatrixStructureCache.prepare` does for gates.
+        Reorder permutations and omit unchanged rows of diagonal operators
+        once per step and layout. The original coset count stays valid.
         """
         superop, code, columns, values, sparse = self.resolve(step)
-        if code == _PERMUTATION:
-            layout, columns, values = _prepared_permutation(
-                self._prepared, step, layout, columns, values
+        # As for row reordering, allocating new offsets only pays off
+        # when the state is large enough.
+        if code == _PERMUTATION or (
+            code == _DIAGONAL and values.size * layout[3] >= _RUN_ORDER_MIN_SIZE
+        ):
+            layout, columns, values = _prepared_operands(
+                self._prepared, step, layout, code, columns, values
             )
         return superop, code, layout, columns, values, sparse
 

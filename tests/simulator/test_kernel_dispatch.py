@@ -446,14 +446,15 @@ def test_contiguous_run_walk_matches_coset_walk(dims, targets, kind):
 @pytest.mark.parametrize(
     ("method", "num_qubits"), [("statevector", 16), ("density_matrix", 8)]
 )
-def test_reordered_permutations_match_numpy_runtime(method, num_qubits):
-    # Large enough that permutations on bit-reversed targets are prepared
-    # with their rows in address order; the result must not change.
+def test_prepared_matrix_operands_match_numpy_runtime(method, num_qubits):
+    # Exercise reordered permutations and a diagonal with unchanged rows
+    # interleaved among the nontrivial factors of its superoperator.
     rng = np.random.default_rng(5)
     program = fq.Program(num_qubits)
     for q in range(num_qubits):
         program.add(ops.U(*rng.uniform(0, 2 * np.pi, 3)), q)
     program.add(ops.Swap, (4, 1))
+    program.add(ops.CPhase(0.37), (4, 1))
     program.add(ops.CX, (1, 4))
     program.add(ops.CCX, (0, 4, 1))
     options = {
