@@ -87,14 +87,24 @@ def _apply_dense_range(
     local_dim = offsets.shape[0]
     counter = np.empty(comp_strides.shape[0], dtype=np.int64)
     base = _spread_base(start, comp_strides, comp_dims, counter)
-    # Unroll the two- and four-term dot products in column order. Holding
-    # the inputs in local variables lets us write in place without scratch.
+    # Unroll the qubit, qutrit and two-qubit dot products in column order.
+    # Local inputs let us write in place without scratch.
     if local_dim == 2:
         a, b = offsets[0], offsets[1]
         for _ in range(start, end):
             x, y = state[base + a], state[base + b]
             state[base + a] = 0j + matrix[0, 0] * x + matrix[0, 1] * y
             state[base + b] = 0j + matrix[1, 0] * x + matrix[1, 1] * y
+            base = _advance_base(base, comp_strides, comp_dims, counter)
+        return
+    if local_dim == 3:
+        a, b, c = offsets[0], offsets[1], offsets[2]
+        for _ in range(start, end):
+            x, y, z = state[base + a], state[base + b], state[base + c]
+            for r in range(3):
+                state[base + offsets[r]] = (
+                    0j + matrix[r, 0] * x + matrix[r, 1] * y + matrix[r, 2] * z
+                )
             base = _advance_base(base, comp_strides, comp_dims, counter)
         return
     if local_dim == 4:
@@ -250,6 +260,14 @@ def _apply_dense_tile(
             a, b = matrix[r, 0], matrix[r, 1]
             for j in range(width):
                 scratch[r, j] = 0j + a * x[j] + b * y[j]
+    elif local_dim == 3:
+        x = state[first + offsets[0] : first + offsets[0] + width]
+        y = state[first + offsets[1] : first + offsets[1] + width]
+        z = state[first + offsets[2] : first + offsets[2] + width]
+        for r in range(3):
+            a, b, c = matrix[r, 0], matrix[r, 1], matrix[r, 2]
+            for j in range(width):
+                scratch[r, j] = 0j + a * x[j] + b * y[j] + c * z[j]
     elif local_dim == 4:
         x = state[first + offsets[0] : first + offsets[0] + width]
         y = state[first + offsets[1] : first + offsets[1] + width]
