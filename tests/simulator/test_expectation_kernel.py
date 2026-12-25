@@ -135,7 +135,9 @@ _CASES = {
     "single_y": Observable.from_sparse([("Y", (2,), 1.0)]),
     "projector_one": Observable.from_sparse([("ONE", (2,), 1.0)]),
     "projector_zero": Observable.from_sparse([("ZERO", (0,), 1.0)]),
-    "projector_with_pauli": Observable.from_sparse([(["ZERO", "Z"], (0, 4), 1.0)]),
+    "projector_with_pauli": Observable.from_sparse(
+        [(["ZERO", "Z", "ONE"], (0, 2, 4), 1.0)]
+    ),
     "projector_with_xy": Observable.from_sparse([(["ONE", "X", "Y"], (0, 1, 3), 1.0)]),
     "multi_term": Observable.from_sparse(
         [("ZZ", (0, 1), 1.5), ("XX", (2, 3), -0.5), ("ONE", (4,), 0.25)],

@@ -58,6 +58,34 @@ _BLOCK_STEPS = 256
 
 
 @njit(cache=True)
+def _projected_term(data, x_mask, z_mask, zero_mask, one_mask):
+    """Walk only basis indices admitted by a qubit projector product."""
+    fixed = zero_mask | one_mask
+    i = one_mask
+    total = 0j
+    while i < data.shape[0]:
+        # Retain the original block boundaries and summation order.
+        stop = min((i // _BLOCK + 1) * _BLOCK, data.shape[0])
+        block = 0j
+        while i < stop:
+            partner = i ^ x_mask
+            if data.ndim == 1:
+                value = np.conj(data[i]) * data[partner]
+                sign_index = partner
+            else:
+                value = data[i, partner]
+                sign_index = i
+            if _odd_parity(sign_index & z_mask):
+                block -= value
+            else:
+                block += value
+            # Carry through fixed bits, then restore their required values.
+            i = (((i | fixed) + 1) & ~fixed) | one_mask
+        total += block
+    return total
+
+
+@njit(cache=True)
 def qubit_statevector_term(
     state: np.ndarray,
     x_mask: int,
@@ -70,6 +98,8 @@ def qubit_statevector_term(
     Mirrors the NumPy form, including which index the diagonal masks are
     evaluated on: ``sum_i conj(psi_i) * weight(i XOR x) * psi_{i XOR x}``.
     """
+    if zero_mask or one_mask:
+        return _projected_term(state, x_mask, z_mask, zero_mask, one_mask)
     size = state.shape[0]
     total = 0.0 + 0.0j
     for start in range(0, size, _BLOCK):
@@ -77,8 +107,6 @@ def qubit_statevector_term(
         block = 0.0 + 0.0j
         for i in range(start, stop):
             permuted = i ^ x_mask
-            if (permuted & one_mask) != one_mask or (permuted & zero_mask) != 0:
-                continue  # a projector rejected this basis state
             contribution = np.conj(state[i]) * state[permuted]
             if _odd_parity(permuted & z_mask):
                 block -= contribution
@@ -273,14 +301,14 @@ def qubit_density_matrix_term(
     reads ``2**n`` entries rather than the full ``4**n`` matrix - the same
     access pattern as the NumPy form, without gathering it into a temporary.
     """
+    if zero_mask or one_mask:
+        return _projected_term(rho, x_mask, z_mask, zero_mask, one_mask)
     size = rho.shape[0]
     total = 0.0 + 0.0j
     for start in range(0, size, _BLOCK):
         stop = min(start + _BLOCK, size)
         block = 0.0 + 0.0j
         for j in range(start, stop):
-            if (j & one_mask) != one_mask or (j & zero_mask) != 0:
-                continue
             entry = rho[j, j ^ x_mask]
             if _odd_parity(j & z_mask):
                 block -= entry
