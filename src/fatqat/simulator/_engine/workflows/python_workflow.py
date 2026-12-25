@@ -41,8 +41,8 @@ from ._reporting import (
 class _MeasurementKernels(Generic[QuantumDataT]):
     """Runtime functions shared across evolutions, with no engine or state binding.
 
-    Projection returns native quantum storage; probabilities and sampled indices
-    are host data ready for Python control flow. The sampler consumes the supplied
+    Projection returns native quantum storage. The distribution is prepared
+    for the paired sampler (probabilities or a CDF). The sampler consumes the supplied
     generator, preserving each runtime's existing sampling algorithm and draws.
     ``shots=None`` requests one integer outcome; otherwise it returns an array.
     Compiled workflows call their kernels directly, without this Python bundle.
@@ -52,7 +52,7 @@ class _MeasurementKernels(Generic[QuantumDataT]):
     returns the measured subsystems' levels, one row per outcome.
     """
 
-    probabilities: Callable[[QuantumDataT], np.ndarray]
+    distribution: Callable[[QuantumDataT], np.ndarray]
     project: Callable[[QuantumDataT, int, Sequence[int], Sequence[int]], QuantumDataT]
     sample: Callable[[np.ndarray, np.random.Generator, int | None], int | np.ndarray]
     levels: Callable[[QuantumDataT, np.ndarray, Sequence[int]], np.ndarray] | None = (
@@ -106,7 +106,7 @@ def _sample_indices(
     """Sample final outcomes without changing the quantum state."""
     if kernels is None:
         raise NotImplementedError("operator execution has no basis-state distribution")
-    return kernels.sample(kernels.probabilities(state.quantum), rng, shots)
+    return kernels.sample(kernels.distribution(state.quantum), rng, shots)
 
 
 def _collapse(
@@ -119,7 +119,7 @@ def _collapse(
     """Sample a physical outcome and replace the state with its projection."""
     if kernels is None:
         raise NotImplementedError("operator execution cannot represent a measurement")
-    index = int(kernels.sample(kernels.probabilities(state.quantum), rng, None))
+    index = int(kernels.sample(kernels.distribution(state.quantum), rng, None))
     state.quantum = kernels.project(state.quantum, index, indices, dims)
     return index
 

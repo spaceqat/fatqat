@@ -132,8 +132,8 @@ from ..numerics.numba_kernels._fusion import (
     _fuse_operator_payloads,
 )
 from ..numerics.numba_kernels._measurement import (
-    _sv_probabilities_kernel,
-    _dm_probabilities_kernel,
+    _sv_cdf,
+    _dm_cdf,
     _project_statevector,
     _project_density_matrix,
     _sample_basis_indices,
@@ -160,11 +160,11 @@ from ..numerics.numba_kernels._channel import (
     _apply_channel_density_matrix,
 )
 from ..numerics.numba_kernels._fixed_photon import (
+    _fixed_photon_cdf,
     _apply_matrix_fixed_photon_numba,
     _fixed_photon_levels_numba,
     _project_fixed_photon_numba,
 )
-from ..numerics.numpy_kernels._fixed_photon import _fixed_photon_probabilities
 from ..numerics.numpy_kernels._reset import _reset_superoperator
 from ..numerics.numba_kernels._expectation import (
     _pack_qubit_observables,
@@ -407,7 +407,7 @@ class NumbaSVEngine(_NdarrayEngine):
                 None
                 if operator
                 else _MeasurementKernels(
-                    _sv_probabilities_kernel,
+                    _sv_cdf,
                     _project_statevector,
                     _sample_basis_indices,
                 )
@@ -758,7 +758,7 @@ class NumbaDMEngine(_NdarrayEngine):
                 None
                 if operator
                 else _MeasurementKernels(
-                    _dm_probabilities_kernel,
+                    _dm_cdf,
                     _project_density_matrix,
                     _sample_basis_indices,
                 )
@@ -1040,7 +1040,7 @@ class NumbaFixedPhotonEngine(NumpyFixedPhotonEngine):
             apply_matrix=partial(_apply_matrix_fixed_photon_numba, **threads),
             apply_channel=None,
             measurement=_MeasurementKernels(
-                _fixed_photon_probabilities,
+                _fixed_photon_cdf,
                 partial(_project_fixed_photon_numba, **threads),
                 _sample_basis_indices,
                 _fixed_photon_levels_numba,

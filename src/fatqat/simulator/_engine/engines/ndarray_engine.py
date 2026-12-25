@@ -95,7 +95,7 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
                 state = state.copy()
                 for gate in gates:
                     state = payload.apply_matrix(state, gate, dims)
-            return measure.probabilities(state)
+            return measure.distribution(state)
 
         def sample_row(state):
             diagonal = None
