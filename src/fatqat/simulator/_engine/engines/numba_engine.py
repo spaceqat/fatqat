@@ -602,10 +602,10 @@ class NumbaSVEngine(_NdarrayEngine):
                             context, payload.sampling, policy, initial_state=evolved
                         )
                     else:
-                        self.initialize(
-                            context.system_dims, context.n_clbits, initial_state=evolved
-                        )
+                        # No further evolution can mutate this owned result.
+                        self._evolution_state = evolved
                         yield self._collect_result(context, None)
+                del states
             return
 
         if policy.workflow != "numba_trajectories":

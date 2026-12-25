@@ -250,7 +250,7 @@ def _evolve_sv_batch(
     *,
     initial_state: EvolutionState[np.ndarray],
     observables: _QubitObservables = _NO_OBSERVABLES,
-) -> np.ndarray:
+) -> np.ndarray | list[np.ndarray]:
     """Return one row of amplitudes or exact expectations per entry.
 
     Measurement steps are skipped: a single-pass plan defers them to sampling.
@@ -264,11 +264,10 @@ def _evolve_sv_batch(
     # output has storage, so an exact sweep never allocates a batch of states.
     values = batch.values[entries]
     count = observables.offsets.size - 1
-    states = np.empty((len(values), 0 if count else state_size), dtype=np.complex128)
     expectations = np.empty((len(values), count), dtype=np.float64)
     # Positions follow `_compile_dynamic_plan`'s ``plan_arrays`` order: the step
     # sequencer (0-1) and the gate table with its backing pools (6-17).
-    _run_sv_batch(
+    states = _run_sv_batch(
         *arrays[0:2],
         *arrays[6:18],
         batch.gate,
@@ -284,7 +283,6 @@ def _evolve_sv_batch(
         custom_start,
         start_index,
         observables,
-        states,
         expectations,
     )
     return expectations if count else states
@@ -319,15 +317,18 @@ def _run_sv_batch(
     custom_start,
     start_index,  # basis state built when `custom_start` is false
     observables,
-    states,
     expectations,
-) -> None:  # pragma: no cover - compiled by Numba
+) -> list[np.ndarray]:  # pragma: no cover - compiled by Numba
     """Bind each entry's parametric gates, then evolve it; entries run in parallel.
 
     Each entry owns the matrix pool and row multipliers it fills. A phase
     assigned to a previous gate scales its output rows directly.
     """
     n_entries = values.shape[0]
+    # One owned output per row, so retaining one result cannot pin a chunk.
+    # Workers only read the list and each writes to a different array.
+    n_states = 0 if expectations.shape[1] else n_entries
+    states = [np.empty(state_size, dtype=np.complex128) for _ in range(n_states)]
     for entry in prange(n_entries):  # pylint: disable=not-an-iterable
         matrices = mat_flat.copy()
         gate_values = val_flat.copy()
@@ -380,10 +381,11 @@ def _run_sv_batch(
                 offset = ap_off_ptr[gate]
                 for r in range(d):
                     gate_values[offset + r] = matrix[r, r]
+        state = states[entry] if n_states else np.empty(state_size, dtype=np.complex128)
         if custom_start:
-            state = start.copy()
+            state[:] = start
         else:
-            state = np.zeros(state_size, dtype=np.complex128)
+            state.fill(0j)
             state[start_index] = 1.0 + 0.0j
         for st in range(step_kind.shape[0]):
             if step_kind[st] == 0:
@@ -406,5 +408,4 @@ def _run_sv_batch(
                 )
         if expectations.shape[1]:
             _contract_qubit_observables(state, observables, expectations[entry])
-        else:
-            states[entry] = state
+    return states
