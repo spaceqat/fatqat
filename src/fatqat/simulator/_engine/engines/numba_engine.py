@@ -176,7 +176,7 @@ from ..numerics.numba_kernels._expectation import (
 )
 from ..optimization import fusion
 from ..state import EvolutionState
-from .ndarray_engine import _NdarrayEngine, _row_rng
+from .ndarray_engine import _NdarrayEngine
 from .numpy_engine import NumpyFixedPhotonEngine
 from ..numerics.numpy_kernels._measurement import _strides
 from ..numerics.numpy_kernels._state import (
@@ -188,6 +188,7 @@ from ..numerics.numpy_kernels._state import (
 )
 from ..numerics.numpy_kernels._channel import _ChannelRouteCache
 from ..numerics.numpy_kernels._reset import _ResetChannelCache
+from ..workflows._sampling import _row_rng
 from ..workflows.python_workflow import (
     _MeasurementKernels,
     _PythonExecution,

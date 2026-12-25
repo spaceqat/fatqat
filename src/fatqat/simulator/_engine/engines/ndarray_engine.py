@@ -12,34 +12,14 @@ from collections.abc import Callable, Sequence
 
 import numpy as np
 
-from ...._backends.steps import MeasurementStep, ResolvedStep
+from ...._backends.steps import ResolvedStep
 from ....observable import _Factors
 from ..._execution_contract import _RunContext, _SimulationConfig
 from .._execution_policy import _ExecutionPolicy as ExecutionPolicy
 from ..state import EvolutionState, _LoweredBasisState, _copy_classical_state
 from ..numerics.numpy_kernels._measurement import _strides
-from ..numerics.numpy_kernels._expectation import _term_masks
+from ..workflows._sampling import _group_qubit_terms, _sample_qubit_terms
 from .base import MatrixEngine
-
-
-def _row_rng(
-    count: int, first_seed: int | None
-) -> Callable[[int | None], np.random.Generator]:
-    """Restart a seeded stream for immediate use by one row at a time."""
-    if count == 1 or first_seed is None:
-        return np.random.default_rng
-    rng = np.random.default_rng(first_seed)
-    starts = {first_seed: rng.bit_generator.state}
-
-    def restart(seed):
-        if seed is None:
-            return np.random.default_rng()
-        if seed not in starts:
-            starts[seed] = np.random.default_rng(seed).bit_generator.state
-        rng.bit_generator.state = starts[seed]
-        return rng
-
-    return restart
 
 
 class _NdarrayEngine(MatrixEngine[np.ndarray]):
@@ -79,24 +59,10 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
         """Reduce ideal qubit measurements directly from sampled basis indices."""
         context = terms[0][2]
         dims = context.system_dims
-        if any(d != 2 for d in dims):
+        groups = _group_qubit_terms(terms, dims)
+        if groups is None:
             return None
-        strides = _strides(dims)
-        groups = {}
-        for i, (factors, tail, request) in enumerate(terms):
-            readout = tail[-1]
-            assert isinstance(readout, MeasurementStep)
-            if (
-                readout.confusions is not None
-                or readout.reported_digit_maps is not None
-            ):
-                return None
-            x, z, zero, one = _term_masks(factors, strides)
-            # X and Y sites determine the basis change. Only Y flips and
-            # changes sign. Each occurrence still gets its own random stream.
-            _, members = groups.setdefault((x, x & z), (tail[:-1], []))
-            members.append((i, request.seed, x | z, zero, one))
-        rotations = tuple(step for gates, _ in groups.values() for step in gates)
+        rotations = tuple(gate for group in groups for gate in group.rotations)
         policy = self._select_policy(
             rotations,
             context=context,
@@ -108,43 +74,10 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
         payload = self.prepare_payload(
             rotations, system_dims=dims, n_clbits=context.n_clbits, policy=policy
         )
-        measure = payload.measurement
-        row_rng = _row_rng(len(states), context.seed)
-
-        def sample_row(state):
-            rotated = None
-            row = [(0, 0)] * len(terms)
-            for group, (gates, members) in enumerate(groups.values(), 1):
-                last = group == len(groups)
-                # Keep the original for later bases. A consumed rotation's
-                # buffer can be filled again instead of allocating another.
-                if not gates or last:
-                    rotated = state
-                elif rotated is None:
-                    rotated = state.copy()
-                else:
-                    rotated[:] = state
-                for gate in gates:
-                    rotated = payload.apply_matrix(rotated, gate, dims)
-                if (gates or last) and measure.consume_distribution is not None:
-                    basis = measure.consume_distribution(rotated)
-                else:
-                    basis = measure.distribution(rotated)
-                    rotated = None
-                for i, seed, sign, zero, one in members:
-                    row[i] = self._sample_qubit_moments(
-                        basis,
-                        row_rng(seed),
-                        context.shots,
-                        sign,
-                        zero,
-                        one,
-                    )
-                del basis
-            return row
-
         with self._execution_scope(policy):
-            return [sample_row(state.quantum) for state in states]
+            return _sample_qubit_terms(
+                states, groups, context, payload, self._sample_qubit_moments
+            )
 
     def _expectation_values(
         self,
