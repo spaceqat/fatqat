@@ -363,6 +363,7 @@ def _y_count(factors: _Factors) -> int:
 def _sum_terms(
     terms: tuple[tuple[float, _Factors], ...],
     term_value: Callable[[_Factors], complex],
+    shared: dict[_Factors, complex] | None,
 ) -> float:
     """Sum one observable's terms, each evaluated by ``term_value``.
 
@@ -374,7 +375,17 @@ def _sum_terms(
     for coefficient, factors in terms:
         if coefficient == 0.0:
             continue  # a zero coefficient contributes nothing; skip the pass
-        total += coefficient * term_value(factors) * (1j ** _y_count(factors))
+        # Only the built-in factors have known equality and hashing. Keep
+        # the coefficient and phase on each occurrence, in its original order.
+        if shared is None or any(
+            type(f) not in (_Pauli, NumberOperator, Projector) for _, f in factors
+        ):
+            value = term_value(factors)
+        else:
+            value = shared.get(factors)
+            if value is None:
+                value = shared[factors] = term_value(factors)
+        total += coefficient * value * (1j ** _y_count(factors))
     return float(total.real)
 
 
@@ -385,6 +396,7 @@ def _expectation(
     strides: Sequence[int],
     *,
     density: bool,
+    shared: dict[_Factors, complex] | None,
 ) -> float:
     size = data.shape[0]
     qubits = all(dim == 2 for dim in dims)
@@ -418,7 +430,7 @@ def _expectation(
             density=density,
         )
 
-    return _sum_terms(terms, term_value)
+    return _sum_terms(terms, term_value, shared)
 
 
 def expectation_statevector(
@@ -426,6 +438,7 @@ def expectation_statevector(
     terms: tuple[tuple[float, _Factors], ...],
     dims: Sequence[int],
     strides: Sequence[int],
+    shared: dict[_Factors, complex] | None = None,
 ) -> float:
     """Return ``<psi|O|psi>`` for a statevector and a term list.
 
@@ -437,7 +450,7 @@ def expectation_statevector(
     once. ``dims`` and ``strides`` give each subsystem's dimension and place
     value in the flat basis index, indexed like the factors' subsystem numbers
     """
-    return _expectation(state, terms, dims, strides, density=False)
+    return _expectation(state, terms, dims, strides, density=False, shared=shared)
 
 
 def expectation_density_matrix(
@@ -445,6 +458,7 @@ def expectation_density_matrix(
     terms: tuple[tuple[float, _Factors], ...],
     dims: Sequence[int],
     strides: Sequence[int],
+    shared: dict[_Factors, complex] | None = None,
 ) -> float:
     """Return ``Tr(rho O)`` for a density matrix and a term list.
 
@@ -455,4 +469,4 @@ def expectation_density_matrix(
     ``j XOR x_mask``. ``dims`` and ``strides`` give each subsystem's dimension and
     place value, indexed like the factors' subsystem numbers.
     """
-    return _expectation(rho, terms, dims, strides, density=True)
+    return _expectation(rho, terms, dims, strides, density=True, shared=shared)

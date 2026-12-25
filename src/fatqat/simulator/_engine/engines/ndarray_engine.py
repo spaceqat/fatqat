@@ -45,8 +45,7 @@ def _row_rng(
 class _NdarrayEngine(MatrixEngine[np.ndarray]):
     """Initialization and expectation evaluation on owned ndarray state."""
 
-    # ``(state, terms, dims, strides) -> float``; each concrete engine binds the
-    # statevector or density-matrix kernel of its own runtime.
+    # Each concrete engine binds the kernels of its own runtime.
     _expectation_kernel: Callable[..., float]
     _sample_qubit_moments: Callable[..., tuple[int, int]]
 
@@ -149,9 +148,14 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
         dims = tuple(self._dims)
         strides = _strides(dims)  # the engine is little-endian
         values = []
+        # Related Hamiltonians often share terms. Lists of individual
+        # readouts usually have distinct factors and need no lookup table.
+        shared = None
+        if len(observables) > 1 and any(len(terms) > 1 for terms in observables):
+            shared = {}
         with self._execution_scope(policy):
             for terms in observables:
-                values.append(kernel(state, terms, dims, strides))
+                values.append(kernel(state, terms, dims, strides, shared))
         return tuple(values)
 
     @abstractmethod

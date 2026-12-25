@@ -413,6 +413,7 @@ def _expectation(
     strides: Sequence[int],
     *,
     density: bool,
+    shared: dict[_Factors, complex] | None,
 ) -> float:
     qubits = all(dim == 2 for dim in dims)
     qubit_kernel = qubit_density_matrix_term if density else qubit_statevector_term
@@ -431,7 +432,7 @@ def _expectation(
             )
         return table_kernel(data, *_table(term), term.rest_strides, term.rest_dims)
 
-    return _sum_terms(terms, term_value)
+    return _sum_terms(terms, term_value, shared)
 
 
 def expectation_statevector(
@@ -439,9 +440,10 @@ def expectation_statevector(
     terms: tuple[tuple[float, _Factors], ...],
     dims: Sequence[int],
     strides: Sequence[int],
+    shared: dict[_Factors, complex] | None = None,
 ) -> float:
     """Return ``<psi|O|psi>`` with the compiled kernels (see the NumPy form)."""
-    return _expectation(state, terms, dims, strides, density=False)
+    return _expectation(state, terms, dims, strides, density=False, shared=shared)
 
 
 def expectation_density_matrix(
@@ -449,6 +451,7 @@ def expectation_density_matrix(
     terms: tuple[tuple[float, _Factors], ...],
     dims: Sequence[int],
     strides: Sequence[int],
+    shared: dict[_Factors, complex] | None = None,
 ) -> float:
     """Return ``Tr(rho O)`` with the compiled kernels (see the NumPy form)."""
-    return _expectation(rho, terms, dims, strides, density=True)
+    return _expectation(rho, terms, dims, strides, density=True, shared=shared)
