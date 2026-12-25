@@ -2,7 +2,7 @@
 
 Both runtimes use the same term masks and mixed-dimension tables. Compiled
 qubit sweeps pack the observables once and contract each state in its worker.
-Other workflows call the term kernels individually.
+Large qubit states can instead distribute the terms across workers.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 
 from .....observable import _Factors
 from ..numpy_kernels._expectation import (
@@ -317,18 +317,39 @@ def _pack_qubit_observables(
     )
 
 
+@njit(cache=True, inline="always")
+def _weighted_term(state, terms, t):
+    masks = terms.masks
+    return terms.weights[t] * qubit_statevector_term(
+        state, masks[t, 0], masks[t, 1], masks[t, 2], masks[t, 3]
+    )
+
+
 @njit(cache=True)
 def _contract_qubit_observables(state, observables, out):
     """Write the exact expectations for one evolved sweep entry."""
-    offsets, masks, weights = observables
+    offsets = observables.offsets
     for i in range(out.size):
         total = 0.0 + 0.0j
         for t in range(offsets[i], offsets[i + 1]):
-            value = qubit_statevector_term(
-                state, masks[t, 0], masks[t, 1], masks[t, 2], masks[t, 3]
-            )
-            total += weights[t] * value
+            total += _weighted_term(state, observables, t)
         out[i] = total.real
+
+
+@njit(cache=True, parallel=True)
+def _parallel_qubit_expectations(state, observables):
+    """Share one state across terms, then sum in the original order."""
+    terms = np.empty_like(observables.weights)
+    for t in prange(terms.size):  # pylint: disable=not-an-iterable
+        terms[t] = _weighted_term(state, observables, t)
+    offsets = observables.offsets
+    out = np.empty(offsets.size - 1, dtype=np.float64)
+    for i in range(out.size):
+        total = 0.0 + 0.0j
+        for t in range(offsets[i], offsets[i + 1]):
+            total += terms[t]
+        out[i] = total.real
+    return out
 
 
 def _expectation(

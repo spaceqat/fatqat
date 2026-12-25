@@ -227,14 +227,19 @@ def test_ordinary_estimator_rejects_unbound_without_translating_message():
 # --- exact values ------------------------------------------------------------
 
 
-@pytest.mark.parametrize("method", ["SV", "DM"])
-def test_asymmetric_observables_use_public_qubit_order_exactly(method):
-    program = fq.Program(2)
-    program.add(ops.X, 0)  # public |10>
-    observables = [Observable([("ZI", 1.0)]), Observable([("IZ", 1.0)])]
+@pytest.mark.parametrize("method, width", [("SV", 17), ("DM", 2)])
+def test_asymmetric_observables_use_public_qubit_order_exactly(method, width):
+    # The wider statevector lets Numba evaluate terms in parallel.
+    program = fq.Program(width)
+    program.add(ops.X, 0)
+    observables = [
+        Observable([("ZI", 1.0)]),
+        Observable([("IZ", 1.0)]),
+        Observable([("ZI", 0.5), ("IZ", 0.75)]),
+    ]
 
     values = _estimator(method).run(program, observables).result().get_expectation()
-    assert values == pytest.approx([-1.0, 1.0], abs=1e-12)
+    assert values == pytest.approx([-1.0, 1.0, 0.25], abs=1e-12)
 
 
 def test_sampled_asymmetric_observables_keep_public_target_association():

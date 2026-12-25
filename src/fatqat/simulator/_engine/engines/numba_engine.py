@@ -168,6 +168,7 @@ from ..numerics.numpy_kernels._fixed_photon import _fixed_photon_probabilities
 from ..numerics.numpy_kernels._reset import _reset_superoperator
 from ..numerics.numba_kernels._expectation import (
     _pack_qubit_observables,
+    _parallel_qubit_expectations,
     expectation_density_matrix,
     expectation_statevector,
 )
@@ -541,6 +542,24 @@ class NumbaSVEngine(_NdarrayEngine):
                 observables=packed,
             )
         return list(map(tuple, values.tolist()))
+
+    def _expectation_values(
+        self,
+        state: np.ndarray,
+        observables: Sequence[tuple[tuple[float, _Factors], ...]],
+        *,
+        policy: ExecutionPolicy,
+    ) -> tuple[float, ...]:
+        if (
+            state.size >= _MIN_SIZE_TO_THREAD
+            and _kernel_thread_workers(policy) > 1
+            and all(d == 2 for d in self._dims)
+            and sum(map(len, observables)) > 1
+        ):
+            packed = _pack_qubit_observables(observables, _strides(self._dims))
+            with self._execution_scope(policy):
+                return tuple(_parallel_qubit_expectations(state, packed).tolist())
+        return super()._expectation_values(state, observables, policy=policy)
 
     def _execute_batch(
         self,
