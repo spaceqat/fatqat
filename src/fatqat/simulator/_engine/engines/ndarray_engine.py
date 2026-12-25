@@ -111,17 +111,21 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
         measure = payload.measurement
         row_rng = _row_rng(len(states), context.seed)
 
-        def distribution(state, gates):
-            if gates:
+        def distribution(state, gates, last):
+            # Earlier rotations need a copy. The last basis can take ownership
+            # of the original state, including for a diagonal measurement.
+            if gates and not last:
                 state = state.copy()
-                for gate in gates:
-                    state = payload.apply_matrix(state, gate, dims)
+            for gate in gates:
+                state = payload.apply_matrix(state, gate, dims)
+            if (gates or last) and measure.consume_distribution is not None:
+                return measure.consume_distribution(state)
             return measure.distribution(state)
 
         def sample_row(state):
             row = [(0, 0)] * len(terms)
-            for gates, members in groups.values():
-                basis = distribution(state, gates)
+            for group, (gates, members) in enumerate(groups.values(), 1):
+                basis = distribution(state, gates, group == len(groups))
                 for i, seed, sign, zero, one in members:
                     row[i] = self._sample_qubit_moments(
                         basis,

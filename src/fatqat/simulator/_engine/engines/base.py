@@ -272,7 +272,7 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
         terms: Sequence[tuple[_Factors, tuple[ResolvedStep, ...], _RunContext]],
         simulation_config: SimulationConfig,
     ) -> list[list[tuple[int, int]]] | None:
-        """Return per-row sample sums and squared sums, or defer to normal readout."""
+        """Consume the base states for sample sums, or defer without modifying them."""
         return None
 
     def continue_from_states(
