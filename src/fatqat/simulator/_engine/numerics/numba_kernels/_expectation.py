@@ -62,7 +62,7 @@ def _qubit_moments_kernel(cdf, uniforms, sign, zero, one):
     total = surviving = 0
     for u in uniforms:
         index = _searchsorted_right(cdf, u)
-        if (index & one) == one and not (index & zero):
+        if (index & one) == one and (index & zero) == 0:
             total += -1 if _odd_parity(index & sign) else 1
             # Each outcome is +1 or -1 unless a projector rejects it.
             surviving += 1
