@@ -11,7 +11,7 @@ from ...._backends.steps import MeasurementStep, ResolvedStep
 from ...._index_allocation import _radix_strides
 from ....observable import _Factors
 from ..._execution_contract import _RunContext
-from ..numerics.numpy_kernels._expectation import _term_masks
+from ..numerics._observable_terms import _term_masks
 from ..state import EvolutionState
 from .python_workflow import _PythonExecution
 

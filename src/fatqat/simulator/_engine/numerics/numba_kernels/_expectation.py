@@ -14,7 +14,12 @@ import numpy as np
 from numba import njit, prange
 
 from .....observable import _Factors
-from ..numpy_kernels._expectation import (
+from .._observable_terms import (
+    KIND_X,
+    KIND_Y,
+    KIND_Z,
+    KIND_PROJECTOR,
+    KIND_NUMBER,
     _layout,
     _sum_terms,
     _table,
@@ -166,25 +171,21 @@ def _digit_partner_and_weight(
     kinds: np.ndarray,
     levels: np.ndarray,
 ) -> tuple[int, float]:
-    """Return basis state ``j``'s flip partner and the term's weight on ``j``.
-
-    Kinds 0, 1, 2 are X, Y, Z (on qubits), 3 a projector onto ``levels[f]``,
-    and 4 the number operator.
-    """
+    """Return basis state ``j``'s flip partner and the term's weight on ``j``."""
     partner = j
     weight = 1.0
     for f in range(kinds.shape[0]):
         digit = (j // strides[f]) % dims[f]
         kind = kinds[f]
-        if kind <= 1:
+        if kind in (KIND_X, KIND_Y):
             partner += strides[f] * (1 - 2 * digit)
-        if kind in (1, 2):
+        if kind in (KIND_Y, KIND_Z):
             if digit == 1:
                 weight = -weight
-        elif kind == 3:
+        elif kind == KIND_PROJECTOR:
             if digit != levels[f]:
                 return partner, 0.0
-        elif kind == 4:
+        elif kind == KIND_NUMBER:
             weight *= digit
     return partner, weight
 
