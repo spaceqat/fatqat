@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
-
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, nullcontext
@@ -33,7 +31,7 @@ from .._execution_policy import (
 from ..binding import _bind_parameter_batch
 from ..optimization import fusion
 from ..parallel import _run_shots_in_processes
-from ..state import EvolutionState, QuantumDataT
+from ..state import EvolutionState, QuantumDataT, _copy_classical_state
 from ..workflows.python_workflow import (
     _PythonExecution,
     _run_operator_plan,
@@ -470,7 +468,7 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
         if context.request.final_classical_state:
             # Copy so later execution cannot change the returned digits.
             assert self._evolution_state is not None
-            classical_state = deepcopy(self._evolution_state.classical)
+            classical_state = _copy_classical_state(self._evolution_state.classical)
             if classical_state.clbits is None:
                 classical_state.clbits = [0] * context.n_clbits
         return RawResult(

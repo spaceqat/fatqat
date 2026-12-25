@@ -7,7 +7,6 @@ pulse-resolved physical simulation, use the models in ``fatqat.emulator``.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from itertools import batched, chain
 from typing import Any
@@ -66,7 +65,12 @@ from .._backends.backend_utils import (
     _validate_result_shots,
 )
 from . import planning
-from ._engine.state import BasisState, EvolutionState, _LoweredBasisState
+from ._engine.state import (
+    BasisState,
+    EvolutionState,
+    _LoweredBasisState,
+    _copy_classical_state,
+)
 from ._execution_contract import (
     _RunContext,
     _PlanFacts,
@@ -848,7 +852,8 @@ class Simulator:
             )
         if isinstance(initial, EvolutionState):
             return EvolutionState(
-                quantum=initial.quantum, classical=deepcopy(initial.classical)
+                quantum=initial.quantum,
+                classical=_copy_classical_state(initial.classical),
             )
         return EvolutionState(quantum=initial)
 

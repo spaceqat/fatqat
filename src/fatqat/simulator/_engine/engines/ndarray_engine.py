@@ -9,13 +9,12 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from collections.abc import Callable, Sequence
-from copy import deepcopy
 
 import numpy as np
 
 from ....observable import _Factors
 from .._execution_policy import _ExecutionPolicy as ExecutionPolicy
-from ..state import EvolutionState, _LoweredBasisState
+from ..state import EvolutionState, _LoweredBasisState, _copy_classical_state
 from ..numerics.numpy_kernels._measurement import _strides
 from .base import MatrixEngine
 
@@ -45,7 +44,7 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
             operator or initial_state.quantum is not None
         ), "state methods start from a lowered basis state or an array"
         quantum = self._allocate(self._dims, initial_state.quantum)
-        classical = deepcopy(initial_state.classical)
+        classical = _copy_classical_state(initial_state.classical)
         self._evolution_state = EvolutionState(quantum, classical)
 
     def _expectation_values(
