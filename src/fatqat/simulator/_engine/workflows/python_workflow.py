@@ -24,7 +24,11 @@ from ...._backends.steps import (
     ResetStep,
     ResolvedStep,
 )
-from ....result import _decode_engine_indices_to_clbit_rows, reduce_to_counts
+from ....result import (
+    _decode_engine_indices_to_clbit_rows,
+    _radix_strides,
+    reduce_to_counts,
+)
 from ..._execution_contract import _RunContext
 from ...custom_operations import ExecutionContext
 from ..state import EvolutionState, QuantumDataT
@@ -167,6 +171,30 @@ def _condition_matches(
     return all(clbits[c] == v for c, v in condition)
 
 
+def _partial_counts(indices, weights, measurements, context, clbits):
+    """Bin only measured digits, in classical order with the last write winning."""
+    writers = {c: q for q, c in measurements}
+    columns = sorted(writers)
+    dims = context.system_dims
+    shape = tuple(dims[writers[c]] for c in columns)
+    if prod(shape) > len(indices):
+        return None
+
+    strides = _radix_strides(dims)
+    codes = np.zeros_like(indices)
+    for c in columns:
+        q = writers[c]
+        codes *= dims[q]
+        codes += (indices // strides[q]) % dims[q]
+    counts = np.bincount(codes, weights=weights)
+    keys = np.flatnonzero(counts)
+    rows = np.zeros((len(keys), context.n_clbits), dtype=int)
+    if clbits is not None:
+        rows[:] = clbits
+    rows[:, columns] = np.asarray(np.unravel_index(keys, shape)).T
+    return rows, counts[keys].astype(int, copy=False)
+
+
 def _run_single_pass(
     execution: _PythonExecution,
     state: EvolutionState[QuantumDataT],
@@ -215,6 +243,7 @@ def _run_single_pass(
     else:
         indices = _sample_indices(state, execution.measurement, context.shots, rng)
     reporting = _reporting_by_clbit(execution.plan)
+    levels = execution.measurement.levels if execution.measurement else None
     # Without readout confusion, decode each distinct index only once.
     # Bound the histogram by the shot count, even on a large state.
     index_counts = None
@@ -223,9 +252,18 @@ def _run_single_pass(
             histogram = np.bincount(indices)
             indices = np.flatnonzero(histogram)
             index_counts = histogram[indices]
-        else:
+        if (
+            levels is None
+            and 0 < len(reporting) < len(context.system_dims)
+            and all(mapping is None for mapping, _ in reporting.values())
+        ):
+            partial = _partial_counts(
+                indices, index_counts, measurements, context, classical.clbits
+            )
+            if partial is not None:
+                return partial
+        if index_counts is None:
             indices, index_counts = np.unique(indices, return_counts=True)
-    levels = execution.measurement.levels if execution.measurement else None
     if levels is None or not measurements:
         rows = _decode_engine_indices_to_clbit_rows(
             indices, measurements, context.system_dims, context.n_clbits
