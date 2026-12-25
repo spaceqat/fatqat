@@ -135,18 +135,19 @@ def qubit_statevector_term(
     if zero_mask or one_mask:
         return _projected_term(state, x_mask, z_mask, zero_mask, one_mask)
     size = state.shape[0]
-    total = 0.0 + 0.0j
+    total = 0.0
     for start in range(0, size, _BLOCK):
         stop = min(start + _BLOCK, size)
-        block = 0.0 + 0.0j
+        block = 0.0
         for i in range(start, stop):
-            contribution = np.conj(state[i]) * state[i]
+            value = state[i]
+            contribution = value.real * value.real + value.imag * value.imag
             if _odd_parity(i & z_mask):
                 block -= contribution
             else:
                 block += contribution
         total += block
-    return total
+    return complex(total)
 
 
 # Largest digit table the mixed-dimension kernels build. Rows are 24 bytes, so
