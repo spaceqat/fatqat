@@ -108,6 +108,7 @@ def _sample_indices_kernel(
 @njit(cache=True)
 def _sv_cdf(
     state: np.ndarray,
+    probabilities: np.ndarray | None = None,
 ) -> np.ndarray:  # pragma: no cover - compiled by Numba
     """Computational-basis CDF of a flat statevector.
 
@@ -115,13 +116,21 @@ def _sv_cdf(
     value is ``sqrt(re^2 + im^2)``, squared back to the Born probability.
     """
     size = state.shape[0]
-    probabilities = np.empty(size, dtype=np.float64)
+    if probabilities is None:
+        probabilities = np.empty(size, dtype=np.float64)
     total = 0.0
     for i in range(size):
         magnitude = abs(state[i])
         probabilities[i] = magnitude * magnitude
         total += probabilities[i]
     return _cdf_inplace(probabilities, total)
+
+
+def _consume_sv_cdf(state: np.ndarray) -> np.ndarray:
+    """Reuse a disposable ket for its terminal sampling distribution."""
+    # The forward pass reads complex element i before writing real element i,
+    # so the compact CDF never overwrites an unread amplitude.
+    return _sv_cdf(state, state.view(np.float64)[: state.size])
 
 
 @njit(cache=True)

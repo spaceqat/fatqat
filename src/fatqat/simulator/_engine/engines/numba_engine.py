@@ -132,6 +132,7 @@ from ..numerics.numba_kernels._fusion import (
     _fuse_operator_payloads,
 )
 from ..numerics.numba_kernels._measurement import (
+    _consume_sv_cdf,
     _sv_cdf,
     _dm_cdf,
     _project_statevector,
@@ -416,6 +417,7 @@ class NumbaSVEngine(_NdarrayEngine):
                     _sv_cdf,
                     _project_statevector,
                     _sample_basis_indices,
+                    consume_distribution=_consume_sv_cdf,
                 )
             ),
             reset=None if operator else _reset_statevector,

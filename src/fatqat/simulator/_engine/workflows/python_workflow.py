@@ -62,6 +62,7 @@ class _MeasurementKernels(Generic[QuantumDataT]):
     levels: Callable[[QuantumDataT, np.ndarray, Sequence[int]], np.ndarray] | None = (
         None
     )
+    consume_distribution: Callable[[QuantumDataT], np.ndarray] | None = None
 
 
 # Reset consumes randomness only for statevectors. The numerical function owns
@@ -107,10 +108,11 @@ def _sample_indices(
     shots: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Sample final outcomes without changing the quantum state."""
+    """Sample final outcomes when the caller no longer needs the state."""
     if kernels is None:
         raise NotImplementedError("operator execution has no basis-state distribution")
-    return kernels.sample(kernels.distribution(state.quantum), rng, shots)
+    distribution = kernels.consume_distribution or kernels.distribution
+    return kernels.sample(distribution(state.quantum), rng, shots)
 
 
 def _collapse(
