@@ -124,6 +124,14 @@ def qubit_statevector_term(
     Mirrors the NumPy form, including which index the diagonal masks are
     evaluated on: ``sum_i conj(psi_i) * weight(i XOR x) * psi_{i XOR x}``.
     """
+    if x_mask:
+        # XOR pairs the amplitudes. Fix one flipped bit to visit each
+        # pair once. Its reverse is the conjugate, negated for odd Y parity.
+        pivot = x_mask & -x_mask
+        half = _projected_term(state, x_mask, z_mask, zero_mask | pivot, one_mask)
+        if _odd_parity(x_mask & z_mask):
+            return half - np.conj(half)
+        return half + np.conj(half)
     if zero_mask or one_mask:
         return _projected_term(state, x_mask, z_mask, zero_mask, one_mask)
     size = state.shape[0]
@@ -132,9 +140,8 @@ def qubit_statevector_term(
         stop = min(start + _BLOCK, size)
         block = 0.0 + 0.0j
         for i in range(start, stop):
-            permuted = i ^ x_mask
-            contribution = np.conj(state[i]) * state[permuted]
-            if _odd_parity(permuted & z_mask):
+            contribution = np.conj(state[i]) * state[i]
+            if _odd_parity(i & z_mask):
                 block -= contribution
             else:
                 block += contribution
