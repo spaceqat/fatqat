@@ -18,7 +18,7 @@ from ..._execution_contract import _RunContext, _SimulationConfig
 from .._execution_policy import _ExecutionPolicy as ExecutionPolicy
 from ..state import EvolutionState, _LoweredBasisState, _copy_classical_state
 from ..numerics.numpy_kernels._measurement import _strides
-from ..numerics.numpy_kernels._expectation import _term_masks, _weights
+from ..numerics.numpy_kernels._expectation import _term_masks
 from .base import MatrixEngine
 
 
@@ -28,6 +28,7 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
     # ``(state, terms, dims, strides) -> float``; each concrete engine binds the
     # statevector or density-matrix kernel of its own runtime.
     _expectation_kernel: Callable[..., float]
+    _sample_qubit_moments: Callable[..., tuple[int, int]]
 
     def initialize(
         self,
@@ -103,15 +104,17 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
             for gates, (x, z, zero, one), seed in prepared:
                 if not gates and diagonal is None:
                     diagonal = distribution(state, gates)
-                indices = measure.sample(
-                    distribution(state, gates) if gates else diagonal,
-                    np.random.default_rng(seed),
-                    context.shots,
+                # X and Y have been rotated into Z.
+                row.append(
+                    self._sample_qubit_moments(
+                        distribution(state, gates) if gates else diagonal,
+                        np.random.default_rng(seed),
+                        context.shots,
+                        x | z,
+                        zero,
+                        one,
+                    )
                 )
-                # X and Y have been rotated into Z. Projectors can zero a
-                # shot, so the second moment counts the surviving samples.
-                weights = _weights(indices, x | z, zero, one)
-                row.append((int(weights.sum()), int(np.count_nonzero(weights))))
             return row
 
         with self._execution_scope(policy):

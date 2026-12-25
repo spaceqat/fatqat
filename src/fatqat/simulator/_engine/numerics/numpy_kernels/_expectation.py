@@ -61,6 +61,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .....observable import NumberOperator, Projector, _Factors, _Pauli
+from ._measurement import _sample_basis_indices
 
 # Digit-kernel factor kinds. Y flips like X and signs like Z.
 KIND_X, KIND_Y, KIND_Z, KIND_PROJECTOR, KIND_NUMBER = range(5)
@@ -91,6 +92,13 @@ def _weights(
         keep = ((index & one_mask) == one_mask) & ((index & zero_mask) == 0)
         weight = weight * keep
     return weight
+
+
+def sample_qubit_moments(probabilities, rng, shots, sign, zero, one):
+    """Return raw sums of signed outcomes and their squares."""
+    indices = _sample_basis_indices(probabilities, rng, shots)
+    weights = _weights(indices, sign, zero, one)
+    return int(weights.sum()), int(np.count_nonzero(weights))
 
 
 def qubit_statevector_term(

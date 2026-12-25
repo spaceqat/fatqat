@@ -171,6 +171,7 @@ from ..numerics.numba_kernels._expectation import (
     _parallel_qubit_expectations,
     expectation_density_matrix,
     expectation_statevector,
+    sample_qubit_moments,
 )
 from ..optimization import fusion
 from ..state import EvolutionState
@@ -215,6 +216,7 @@ class NumbaSVEngine(_NdarrayEngine):
     """State-vector engine with Numba-jitted numeric kernels."""
 
     _expectation_kernel = staticmethod(expectation_statevector)
+    _sample_qubit_moments = staticmethod(sample_qubit_moments)
 
     _capabilities = _EngineCapabilities(
         quantum=_QuantumCapabilities(
@@ -673,6 +675,7 @@ class NumbaDMEngine(_NdarrayEngine):
     """
 
     _expectation_kernel = staticmethod(expectation_density_matrix)
+    _sample_qubit_moments = staticmethod(sample_qubit_moments)
 
     _capabilities = _EngineCapabilities(
         quantum=_QuantumCapabilities(

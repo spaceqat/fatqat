@@ -22,6 +22,7 @@ from ..numpy_kernels._expectation import (
     _y_count,
 )
 from ._apply import _advance_base, _contiguous_run, _spread_base
+from ._measurement import _searchsorted_right
 
 
 @njit(cache=True, inline="always")
@@ -41,6 +42,31 @@ def _odd_parity(value: int) -> bool:
     folded ^= folded >> 2
     folded ^= folded >> 1
     return (folded & 1) == 1
+
+
+def sample_qubit_moments(cdf, rng, shots, sign, zero, one):
+    """Draw the basis sampler's uniform stream in at most 512 KiB batches."""
+    total = surviving = 0
+    while shots:
+        count = min(shots, 1 << 16)
+        value, kept = _qubit_moments_kernel(cdf, rng.random(count), sign, zero, one)
+        total += value
+        surviving += kept
+        shots -= count
+    return total, surviving
+
+
+@njit(cache=True)
+def _qubit_moments_kernel(cdf, uniforms, sign, zero, one):
+    """Accumulate both raw sums without storing a sample array."""
+    total = surviving = 0
+    for u in uniforms:
+        index = _searchsorted_right(cdf, u)
+        if (index & one) == one and not (index & zero):
+            total += -1 if _odd_parity(index & sign) else 1
+            # Each outcome is +1 or -1 unless a projector rejects it.
+            surviving += 1
+    return total, surviving
 
 
 # Summation block length. A flat running sum accumulates rounding error as
