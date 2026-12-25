@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
-from itertools import batched, chain
+from itertools import chain, islice
 from typing import Any
 
 import numpy as np
@@ -1055,6 +1055,7 @@ class Simulator:
             if raw.state is None or raw.classical_state is None:
                 raise RuntimeError("expectation base execution returned no state")
             yield EvolutionState(quantum=raw.state, classical=raw.classical_state)
+            del raw
 
     def _execute_exact_expectation(
         self,
@@ -1195,18 +1196,21 @@ class Simulator:
             # each chunk is evolved, sampled by every term, then released.
             # Small states fit in one chunk, so their terms run back to back.
             states = self._execute_expectation_base(execution)
-            first = next(states)
-            rows = max(1, _SAMPLED_BASE_STATE_BYTES // first.quantum.nbytes)
             terms = [
                 (bound.engine_factors, bound.tail, context)
                 for bound, context in zip(bound_occurrences, contexts, strict=True)
             ]
             statistics = []
-            for chunk in batched(chain([first], states), rows):
+            for first in states:
+                # batched() reserves the full capacity even for a single row.
+                # Grow with actual entries and release them before refilling.
+                rows = max(1, _SAMPLED_BASE_STATE_BYTES // first.quantum.nbytes)
+                chunk = [first, *islice(states, rows - 1)]
                 direct = self._engine.sample_term_statistics(
                     chunk, terms, execution.simulation
                 )
                 statistics.extend(direct if direct is not None else sample_terms(chunk))
+                del first, chunk
         occurrences = tuple(bound.occurrence for bound in bound_occurrences)
         return [
             _combine_term_statistics(constants, occurrences, entry, shots=shots)
