@@ -6,6 +6,7 @@ pulse-resolved physical simulation, use the models in ``fatqat.emulator``.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
@@ -1234,7 +1235,7 @@ class Simulator:
         """
         try:
             # Interleaving result assembly with evolution slowed small sweeps.
-            raws = list(
+            raws = deque(
                 self._engine.execute(
                     execution.plan,
                     context=context,
@@ -1460,7 +1461,7 @@ class Simulator:
     # --- execution ---
     def _assemble_batch(
         self,
-        raws: list[RawResult[np.ndarray]],
+        raws: deque[RawResult[np.ndarray]],
         execution: _PreparedExecution,
         config: _SimulatorResultConfig,
         context: _RunContext,
@@ -1484,7 +1485,8 @@ class Simulator:
                 lowering.resource_layout,
             )
         results = []
-        for raw in raws:
+        # Release each row's count arrays as its public dictionary is built.
+        while raws:
             metadata = {
                 "shots": context.shots,
                 "backend_name": type(self).__name__,
@@ -1499,7 +1501,7 @@ class Simulator:
                 metadata["state_axes"] = [axis.copy() for axis in axes]
             results.append(
                 self._assemble_result(
-                    raw=raw,
+                    raw=raws.popleft(),
                     config=config,
                     execution=execution,
                     request=request,
