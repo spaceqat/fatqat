@@ -1145,6 +1145,8 @@ class Simulator:
             )
             for child_seed, bound in zip(child_seeds, bound_occurrences, strict=True)
         ]
+        # Only the integer seeds are needed when replaying term streams.
+        del child_seeds
 
         def sample_terms(
             base_states: Sequence[EvolutionState] | None,

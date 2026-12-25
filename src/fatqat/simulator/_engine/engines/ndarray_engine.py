@@ -22,6 +22,24 @@ from ..numerics.numpy_kernels._expectation import _term_masks
 from .base import MatrixEngine
 
 
+def _row_rng(count: int) -> Callable[[int | None], np.random.Generator]:
+    """Restart a seeded stream for immediate use by one row at a time."""
+    if count == 1:
+        return np.random.default_rng
+    starts = {}
+    rng = np.random.default_rng(0)
+
+    def restart(seed):
+        if seed is None:
+            return np.random.default_rng()
+        if seed not in starts:
+            starts[seed] = np.random.default_rng(seed).bit_generator.state
+        rng.bit_generator.state = starts[seed]
+        return rng
+
+    return restart
+
+
 class _NdarrayEngine(MatrixEngine[np.ndarray]):
     """Initialization and expectation evaluation on owned ndarray state."""
 
@@ -90,6 +108,7 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
             rotations, system_dims=dims, n_clbits=context.n_clbits, policy=policy
         )
         measure = payload.measurement
+        row_rng = _row_rng(len(states))
 
         def distribution(state, gates):
             if gates:
@@ -105,7 +124,7 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
                 for i, seed, sign, zero, one in members:
                     row[i] = self._sample_qubit_moments(
                         basis,
-                        np.random.default_rng(seed),
+                        row_rng(seed),
                         context.shots,
                         sign,
                         zero,
