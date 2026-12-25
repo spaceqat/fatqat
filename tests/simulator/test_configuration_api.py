@@ -324,14 +324,21 @@ def test_execution_config_does_not_warn(entry_point):
     assert entry_point(execution_config={"seed": 3}).status == "DONE"
 
 
-def test_metadata_keeps_the_deprecated_key_as_an_independent_copy():
-    metadata = (
+def test_sweep_metadata_keeps_rows_and_deprecated_settings_independent():
+    first, second = (
         Simulator("SV")
-        .run(_bound_program(), execution_config={"seed": 3})
+        .run_sweep(
+            _template_program(), {_THETA: [0.1, 0.2]}, execution_config={"seed": 3}
+        )
         .result()
-        .metadata
     )
-
-    assert metadata["execution_config"]["seed"] == 3
+    metadata = first.metadata
     assert metadata["simulation_config"] == metadata["execution_config"]
-    assert metadata["simulation_config"] is not metadata["execution_config"]
+    metadata["execution_config"]["seed"] = 4
+    metadata["result_config"]["final_state"] = False
+    metadata["state_axes"][0].clear()
+
+    assert metadata["simulation_config"]["seed"] == 3
+    assert second.metadata["execution_config"]["seed"] == 3
+    assert second.metadata["result_config"]["final_state"]
+    assert second.metadata["state_axes"][0]

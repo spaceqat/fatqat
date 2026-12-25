@@ -7,6 +7,7 @@ pulse-resolved physical simulation, use the models in ``fatqat.emulator``.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from itertools import batched, chain
 from typing import Any
@@ -1219,10 +1220,7 @@ class Simulator:
         job; no partial list is exposed.
         """
         try:
-            # Run every entry before assembling any result. Every result is
-            # returned, so consuming `execute` lazily saves no memory here, and
-            # interleaving assembly with execution measured ~5-10% slower
-            # for 6 qubit-circuit.
+            # Interleaving result assembly with evolution slowed small sweeps.
             raws = list(
                 self._engine.execute(
                     execution.plan,
@@ -1231,17 +1229,7 @@ class Simulator:
                     initial_state=execution.initial_state,
                 )
             )
-            results = [
-                self._assemble_result(
-                    raw=raw,
-                    config=config,
-                    simulation=execution.simulation,
-                    lowering=execution.lowering,
-                    request=context.request,
-                    shots=context.shots,
-                )
-                for raw in raws
-            ]
+            results = self._assemble_batch(raws, execution, config, context)
         except Exception as exc:  # execution-stage failure
             if execution.simulation.error_handling == "raise":
                 raise
@@ -1457,65 +1445,89 @@ class Simulator:
             )
 
     # --- execution ---
+    def _assemble_batch(
+        self,
+        raws: list[RawResult[np.ndarray]],
+        execution: _PreparedExecution,
+        config: _SimulatorResultConfig,
+        context: _RunContext,
+    ) -> list[Result]:
+        """Resolve shared settings and axes once, with independent results."""
+        request = context.request
+        settings = asdict(execution.simulation)
+        outputs = asdict(config)
+        outputs.update(counts=request.counts, final_state=request.final_state)
+        # Backend extensions may have nested, mutable configuration fields.
+        scalar = all(
+            value is None or type(value) in (bool, int, float, str)
+            for value in chain(settings.values(), outputs.values())
+        )
+        copy_config = dict.copy if scalar else deepcopy
+        axes = None
+        if request.final_state:
+            lowering = execution.lowering
+            axes = _describe_state_axes(
+                tuple(reversed(lowering.engine_allocation.device_operands)),
+                lowering.resource_layout,
+            )
+        results = []
+        for raw in raws:
+            metadata = {
+                "shots": context.shots,
+                "backend_name": type(self).__name__,
+                "method": self._state_field,
+                "runtime": self._runtime,
+                "execution_config": copy_config(settings),
+                # Deprecated key; remove with the simulation_config keyword.
+                "simulation_config": copy_config(settings),
+                "result_config": copy_config(outputs),
+            }
+            if axes is not None:
+                metadata["state_axes"] = [axis.copy() for axis in axes]
+            results.append(
+                self._assemble_result(
+                    raw=raw,
+                    config=config,
+                    execution=execution,
+                    request=request,
+                    metadata=metadata,
+                )
+            )
+        return results
+
     def _assemble_result(
         self,
         *,
         raw: RawResult[np.ndarray],
         config: _SimulatorResultConfig,
-        simulation: _SimulationConfig,
-        lowering: _LoweringContext,
+        execution: _PreparedExecution,
         request: _ResultRequest,
-        shots: int,
+        metadata: dict[str, Any],
     ) -> Result:
         """Build one public result without depending on execution routing."""
-        engine_allocation = lowering.engine_allocation
-        classical_allocation = lowering.classical_allocation
-        classical_dims = classical_allocation.classical_dims
         counts = None
-        state = raw.state
-        state_requested = request.final_state
         available: set[str] = set()
         if request.counts:
             counts = counts_dict_from_arrays(raw.outcome_keys, raw.outcome_counts)
             available.add("counts")
-        if state_requested:
+        if request.final_state:
             available.add(self._state_field)
         if request.final_classical_state:
             available.add("classical_state")
 
         extra_data = self._additional_result_data(
             config=config,
-            simulation=simulation,
+            simulation=execution.simulation,
             raw=raw,
         )
-        effective_result_config = asdict(config)
-        effective_result_config.update(
-            counts=request.counts,
-            final_state=state_requested,
-        )
-        metadata = {
-            "shots": shots,
-            "backend_name": type(self).__name__,
-            "method": self._state_field,
-            "runtime": self._runtime,
-            "execution_config": asdict(simulation),
-            # Deprecated key; remove with the simulation_config keyword.
-            "simulation_config": asdict(simulation),
-            "result_config": effective_result_config,
-        }
-        if state_requested:
-            metadata["state_axes"] = _describe_state_axes(
-                tuple(reversed(engine_allocation.device_operands)),
-                lowering.resource_layout,
-            )
         return Result(
             counts=counts,
             available=frozenset(available),
-            classical_dims=classical_dims,
+            classical_dims=execution.lowering.classical_allocation.classical_dims,
             data=extra_data,
             metadata=metadata,
             classical_state=raw.classical_state,
-            **{self._state_field: state},
+            **{self._state_field: raw.state},
         )
 
     def _additional_result_data(
