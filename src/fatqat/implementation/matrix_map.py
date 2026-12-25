@@ -35,6 +35,8 @@ def _resolve_implementation_class(
     descriptor: Operation | Channel | type[Operation] | type[Channel],
 ) -> type[Operation] | type[Channel]:
     """Normalize a simulator implementation key without coupling pulse maps to noise."""
+    if isinstance(descriptor, Operation):
+        return type(descriptor)
     # Noise descriptors also use implementation.matrices; import after module setup.
     from ..noise.base import Channel
 
