@@ -1,8 +1,9 @@
 """Shared Python state and operator sequencing for matrix-family numerical runtimes.
 
 Functions receive explicit evolution state and execution data. Gates, channels,
-measurement, and reset use numerical functions carried by the Python execution. The engine owns initialization and export; workflows never
-inspect or convert quantum arrays. NumPy handles host randomness and results.
+measurement, and reset use numerical functions carried by the Python execution.
+The engine owns initialization and export. This workflow never inspects or
+converts quantum arrays. NumPy handles host randomness and results.
 """
 
 from __future__ import annotations
@@ -24,20 +25,14 @@ from ...._backends.steps import (
     ResetStep,
     ResolvedStep,
 )
-from ....result import (
-    _decode_engine_indices_to_clbit_rows,
-    _radix_strides,
-    reduce_to_counts,
-)
 from ..._execution_contract import _RunContext
 from ...custom_operations import ExecutionContext
 from ..state import EvolutionState, QuantumDataT
 from ._reporting import (
     ERASURE_DIGIT,
-    _apply_measurement_reporting,
     _map_physical_digit,
     _report_digit,
-    _reporting_by_clbit,
+    _terminal_counts,
 )
 
 
@@ -173,30 +168,6 @@ def _condition_matches(
     return all(clbits[c] == v for c, v in condition)
 
 
-def _partial_counts(indices, weights, measurements, context, clbits):
-    """Bin only measured digits, in classical order with the last write winning."""
-    writers = {c: q for q, c in measurements}
-    columns = sorted(writers)
-    dims = context.system_dims
-    shape = tuple(dims[writers[c]] for c in columns)
-    if prod(shape) > len(indices):
-        return None
-
-    strides = _radix_strides(dims)
-    codes = np.zeros_like(indices)
-    for c in columns:
-        q = writers[c]
-        codes *= dims[q]
-        codes += (indices // strides[q]) % dims[q]
-    counts = np.bincount(codes, weights=weights)
-    keys = np.flatnonzero(counts)
-    rows = np.zeros((len(keys), context.n_clbits), dtype=int)
-    if clbits is not None:
-        rows[:] = clbits
-    rows[:, columns] = np.asarray(np.unravel_index(keys, shape)).T
-    return rows, counts[keys].astype(int, copy=False)
-
-
 def _run_single_pass(
     execution: _PythonExecution,
     state: EvolutionState[QuantumDataT],
@@ -210,7 +181,6 @@ def _run_single_pass(
     statevector semantics routes every plan bearing them to the dynamic
     path.
     """
-    classical = state.classical
     for step in execution.plan:
         if isinstance(step, ApplyMatrixStep):
             state.quantum = execution.apply_matrix(
@@ -244,58 +214,7 @@ def _run_single_pass(
         indices = np.array([collapsed_index], dtype=int)
     else:
         indices = _sample_indices(state, execution.measurement, context.shots, rng)
-    reporting = _reporting_by_clbit(execution.plan)
-    levels = execution.measurement.levels if execution.measurement else None
-    # Without readout confusion, decode each distinct index only once.
-    # Bound the histogram by the shot count, even on a large state.
-    index_counts = None
-    if all(confusion is None for _map, confusion in reporting.values()):
-        if prod(context.system_dims) <= len(indices):
-            histogram = np.bincount(indices)
-            indices = np.flatnonzero(histogram)
-            index_counts = histogram[indices]
-        if (
-            levels is None
-            and 0 < len(reporting) < len(context.system_dims)
-            and all(mapping is None for mapping, _ in reporting.values())
-        ):
-            partial = _partial_counts(
-                indices, index_counts, measurements, context, classical.clbits
-            )
-            if partial is not None:
-                return partial
-        if index_counts is None:
-            indices, index_counts = np.unique(indices, return_counts=True)
-    if levels is None or not measurements:
-        rows = _decode_engine_indices_to_clbit_rows(
-            indices, measurements, context.system_dims, context.n_clbits
-        )
-    else:
-        rows = np.zeros((len(indices), context.n_clbits), dtype=int)
-        measured = levels(state.quantum, indices, [q for q, _ in measurements])
-        # In program order, so a later write to a clbit replaces an earlier one.
-        for column, (_subsystem, clbit) in enumerate(measurements):
-            rows[:, clbit] = measured[:, column]
-    if classical.clbits is not None:
-        written = {clbit for _subsystem, clbit in measurements}
-        for clbit, digit in enumerate(classical.clbits):
-            if clbit not in written:
-                rows[:, clbit] = digit
-    _apply_measurement_reporting(rows, reporting, rng)
-    # A full readout in public order maps sorted basis indices directly to
-    # distinct, lexicographically ordered rows, including mixed radices.
-    width = len(context.system_dims)
-    if (
-        index_counts is not None
-        and levels is None
-        and len(reporting) == width
-        and all(q + c == width - 1 for q, c in measurements)
-        and all(mapping is None for mapping, _ in reporting.values())
-    ):
-        return rows, index_counts
-    # Indices differing only in unmeasured subsystems report the same key;
-    # weighting by index counts merges them.
-    return reduce_to_counts(rows, index_counts)
+    return _terminal_counts(indices, execution, state, context, rng)
 
 
 def _run_one_shot(
