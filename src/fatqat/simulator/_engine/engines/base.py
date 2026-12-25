@@ -426,7 +426,6 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
         assert policy.shot_strategy != "processes"
         self.configure_system(context.system_dims, context.n_clbits)
         with self._execution_scope(policy):
-            state_requested = context.request.final_state
             outcomes = None
             if policy.execution_path == "per_shot":
                 rows = self._run_per_shot(
@@ -459,11 +458,7 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
                     assert policy.execution_path == "single_pass"
                     assert self._evolution_state is not None
                     outcomes = _run_single_pass(
-                        payload,
-                        self._evolution_state,
-                        context,
-                        rng,
-                        state_requested=state_requested,
+                        payload, self._evolution_state, context, rng
                     )
             return self._collect_result(context, outcomes)
 

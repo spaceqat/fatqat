@@ -187,7 +187,11 @@ from ..numerics.numpy_kernels._state import (
 )
 from ..numerics.numpy_kernels._channel import _ChannelRouteCache
 from ..numerics.numpy_kernels._reset import _ResetChannelCache
-from ..workflows.python_workflow import _MeasurementKernels, _PythonExecution
+from ..workflows.python_workflow import (
+    _MeasurementKernels,
+    _PythonExecution,
+    _run_single_pass,
+)
 from ..workflows.numba_workflow.operators import (
     _operator_chunks,
     _pack_operator_plan,
@@ -598,15 +602,20 @@ class NumbaSVEngine(_NdarrayEngine):
                         initial_state=initial_state,
                     )
                 for state in states:
-                    evolved = EvolutionState(state, initial_state.classical)
+                    # Each row already owns its storage. Terminal measurement
+                    # can project it without initializing another statevector.
+                    self._evolution_state = EvolutionState(
+                        state, initial_state.classical
+                    )
+                    outcomes = None
                     if sample:
-                        yield super().execute_payload(
-                            context, payload.sampling, policy, initial_state=evolved
+                        outcomes = _run_single_pass(
+                            payload.sampling,
+                            self._evolution_state,
+                            context,
+                            np.random.default_rng(context.seed),
                         )
-                    else:
-                        # No further evolution can mutate this owned result.
-                        self._evolution_state = evolved
-                        yield self._collect_result(context, None)
+                    yield self._collect_result(context, outcomes)
                 del states
             return
 

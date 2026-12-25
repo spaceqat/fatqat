@@ -172,8 +172,6 @@ def _run_single_pass(
     state: EvolutionState[QuantumDataT],
     context: _RunContext,
     rng: np.random.Generator,
-    *,
-    state_requested: bool,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Evolve initialized storage once and return requested outcome counts.
 
@@ -199,7 +197,7 @@ def _run_single_pass(
 
     measurements = execution.deferred_measurements
     collapsed_index: int | None = None
-    if state_requested and measurements:
+    if context.request.final_state and measurements:
         collapsed_index = _collapse(
             state,
             execution.measurement,
