@@ -266,6 +266,15 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
             return rows, None
         return schedule.apply(rows, dims), schedule
 
+    def sample_term_statistics(
+        self,
+        states: Sequence[EvolutionState[QuantumDataT]],
+        terms: Sequence[tuple[_Factors, tuple[ResolvedStep, ...], _RunContext]],
+        simulation_config: SimulationConfig,
+    ) -> list[list[tuple[int, int]]] | None:
+        """Return per-row sample sums and squared sums, or defer to normal readout."""
+        return None
+
     def continue_from_states(
         self,
         tail: tuple[ResolvedStep, ...],

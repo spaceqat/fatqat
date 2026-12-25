@@ -1197,9 +1197,16 @@ class Simulator:
             states = self._execute_expectation_base(execution)
             first = next(states)
             rows = max(1, _SAMPLED_BASE_STATE_BYTES // first.quantum.nbytes)
+            terms = [
+                (bound.engine_factors, bound.tail, context)
+                for bound, context in zip(bound_occurrences, contexts, strict=True)
+            ]
             statistics = []
             for chunk in batched(chain([first], states), rows):
-                statistics.extend(sample_terms(chunk))
+                direct = self._engine.sample_term_statistics(
+                    chunk, terms, execution.simulation
+                )
+                statistics.extend(direct if direct is not None else sample_terms(chunk))
         occurrences = tuple(bound.occurrence for bound in bound_occurrences)
         return [
             _combine_term_statistics(constants, occurrences, entry, shots=shots)

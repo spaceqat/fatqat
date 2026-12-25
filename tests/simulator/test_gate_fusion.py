@@ -15,7 +15,7 @@ from fatqat._backends import steps
 from fatqat._backends.steps import ApplyMatrixStep, ApplyParametricMatrixStep
 from fatqat._backends.steps import BuiltinKernelKey as Key
 from fatqat.errors import BackendValidationError
-from fatqat.noise import Depolarizing, NoiseModel
+from fatqat.noise import Depolarizing, NoiseModel, ReadoutConfusion
 from fatqat.simulator import (
     AtomArraySimulator,
     ClassicalState,
@@ -648,7 +648,10 @@ def test_sampled_expectation_tail_is_never_fused(monkeypatch):
     monkeypatch.setattr(engine_cls, "_dispatch_by_shot_strategy", counting_dispatch)
     config = {"seed": 5, "fusion": True, "shot_parallelism": "serial"}
 
-    fq.Estimator(Simulator("SV", runtime="numpy")).run(
+    # Readout noise requires the full measurement tail.
+    noise = NoiseModel()
+    noise.add(ReadoutConfusion(np.eye(2)))
+    fq.Estimator(Simulator("SV", runtime="numpy", noise=noise)).run(
         _brick(4, 2),
         fq.Observable([("ZZII", 1.0), ("XIII", 0.5)]),
         shots=64,
