@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
 
+from ._index_allocation import _radix_strides
 from .errors import BackendValidationError, ResultFieldUnavailableError
 
 if TYPE_CHECKING:
@@ -114,14 +115,6 @@ def counts_dict_from_arrays(
         tuple(row): count
         for row, count in zip(outcome_keys.tolist(), outcome_counts.tolist())
     }
-
-
-def _radix_strides(dims: Sequence[int]) -> list[int]:
-    """Return the mixed-radix place value (stride) for each subsystem."""
-    strides = [1] * len(dims)
-    for q in range(1, len(dims)):
-        strides[q] = strides[q - 1] * dims[q - 1]
-    return strides
 
 
 def format_count_key(key: tuple[int, ...], classical_dims: Sequence[int]) -> str:

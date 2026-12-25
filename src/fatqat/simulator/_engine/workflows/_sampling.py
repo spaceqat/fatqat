@@ -8,10 +8,10 @@ from typing import NamedTuple
 import numpy as np
 
 from ...._backends.steps import MeasurementStep, ResolvedStep
+from ...._index_allocation import _radix_strides
 from ....observable import _Factors
 from ..._execution_contract import _RunContext
 from ..numerics.numpy_kernels._expectation import _term_masks
-from ..numerics.numpy_kernels._measurement import _strides
 from ..state import EvolutionState
 from .python_workflow import _PythonExecution
 
@@ -51,7 +51,7 @@ def _group_qubit_terms(
     """Group ideal readouts by basis, leaving other cases to the full workflow."""
     if any(d != 2 for d in dims):
         return None
-    strides = _strides(dims)
+    strides = _radix_strides(dims)
     groups = {}
     for i, (factors, tail, request) in enumerate(terms):
         readout = tail[-1]

@@ -13,11 +13,11 @@ from collections.abc import Callable, Sequence
 import numpy as np
 
 from ...._backends.steps import ResolvedStep
+from ...._index_allocation import _radix_strides
 from ....observable import _Factors
 from ..._execution_contract import _RunContext, _SimulationConfig
 from .._execution_policy import _ExecutionPolicy as ExecutionPolicy
 from ..state import EvolutionState, _LoweredBasisState, _copy_classical_state
-from ..numerics.numpy_kernels._measurement import _strides
 from ..workflows._sampling import _group_qubit_terms, _sample_qubit_terms
 from .base import MatrixEngine
 
@@ -88,7 +88,7 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
     ) -> tuple[float, ...]:
         kernel = self._expectation_kernel
         dims = tuple(self._dims)
-        strides = _strides(dims)  # the engine is little-endian
+        strides = _radix_strides(dims)
         values = []
         # Related Hamiltonians often share terms. Lists of individual
         # readouts usually have distinct factors and need no lookup table.

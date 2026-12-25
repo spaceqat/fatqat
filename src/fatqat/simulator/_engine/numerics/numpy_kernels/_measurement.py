@@ -4,13 +4,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-
-def _strides(dims: Sequence[int]) -> list[int]:
-    """Little-endian place values: ``stride[q] = prod(dims[:q])``."""
-    strides = [1] * len(dims)
-    for q in range(1, len(dims)):
-        strides[q] = strides[q - 1] * dims[q - 1]
-    return strides
+from ....._index_allocation import _radix_strides
 
 
 def _measured_slice(
@@ -18,7 +12,7 @@ def _measured_slice(
 ) -> tuple[slice, ...]:
     """Select the sampled digits in a tensor shaped like ``reversed(dims)``."""
     selection = [slice(None)] * len(dims)
-    strides = _strides(dims)
+    strides = _radix_strides(dims)
     for q in subsystems:
         digit = (idx // strides[q]) % dims[q]
         selection[-1 - q] = slice(digit, digit + 1)

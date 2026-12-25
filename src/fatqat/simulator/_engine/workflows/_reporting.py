@@ -14,11 +14,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ...._backends.steps import MeasurementStep, ResolvedStep
-from ....result import (
-    _decode_engine_indices_to_clbit_rows,
-    _radix_strides,
-    reduce_to_counts,
-)
+from ...._index_allocation import _radix_strides
+from ....result import _decode_engine_indices_to_clbit_rows, reduce_to_counts
 from ..._execution_contract import _RunContext
 from ..state import EvolutionState
 

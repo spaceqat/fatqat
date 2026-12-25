@@ -112,6 +112,7 @@ from ...._backends.steps import (
     ResetStep,
     ResolvedStep,
 )
+from ...._index_allocation import _radix_strides
 from ....observable import _Factors
 from ....result import reduce_to_counts
 from ....errors import BackendValidationError
@@ -178,7 +179,6 @@ from ..optimization import fusion
 from ..state import EvolutionState
 from .ndarray_engine import _NdarrayEngine
 from .numpy_engine import NumpyFixedPhotonEngine
-from ..numerics.numpy_kernels._measurement import _strides
 from ..numerics.numpy_kernels._state import (
     _allocate_statevector,
     _allocate_density_matrix,
@@ -541,7 +541,7 @@ class NumbaSVEngine(_NdarrayEngine):
                 plan, observables, context, policy, initial_state
             )
         payload = self._prepare_single_pass(plan, context, policy)
-        packed = _pack_qubit_observables(observables, _strides(dims))
+        packed = _pack_qubit_observables(observables, _radix_strides(dims))
         with self._execution_scope(policy):
             values = _evolve_sv_batch(
                 payload.batch,
@@ -565,7 +565,7 @@ class NumbaSVEngine(_NdarrayEngine):
             and all(d == 2 for d in self._dims)
             and sum(map(len, observables)) > 1
         ):
-            packed = _pack_qubit_observables(observables, _strides(self._dims))
+            packed = _pack_qubit_observables(observables, _radix_strides(self._dims))
             with self._execution_scope(policy):
                 return tuple(_parallel_qubit_expectations(state, packed).tolist())
         return super()._expectation_values(state, observables, policy=policy)
