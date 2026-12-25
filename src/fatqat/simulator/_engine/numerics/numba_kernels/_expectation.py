@@ -319,10 +319,11 @@ def qubit_density_matrix_term(
 
 
 class _QubitObservables(NamedTuple):
-    """Contiguous ranges of weighted terms, one range per observable."""
+    """Each weighted term refers to one distinct set of qubit masks."""
 
     offsets: np.ndarray
     masks: np.ndarray
+    indices: np.ndarray
     weights: np.ndarray
 
 
@@ -330,53 +331,52 @@ def _pack_qubit_observables(
     observables: Sequence[tuple[tuple[float, _Factors], ...]], strides: Sequence[int]
 ) -> _QubitObservables:
     offsets = [0]
-    masks = []
+    masks = {}
+    indices = []
     weights = []
     for terms in observables:
         for coefficient, factors in terms:
             if coefficient:
-                masks.append(_term_masks(factors, strides))
+                key = _term_masks(factors, strides)
+                indices.append(masks.setdefault(key, len(masks)))
                 weights.append(coefficient * (1j ** _y_count(factors)))
         offsets.append(len(weights))
     return _QubitObservables(
         np.asarray(offsets, dtype=np.int64),
-        np.asarray(masks, dtype=np.int64).reshape(-1, 4),
+        np.asarray(list(masks), dtype=np.int64).reshape(-1, 4),
+        np.asarray(indices, dtype=np.int64),
         np.asarray(weights, dtype=np.complex128),
     )
 
 
 @njit(cache=True, inline="always")
-def _weighted_term(state, terms, t):
-    masks = terms.masks
-    return terms.weights[t] * qubit_statevector_term(
-        state, masks[t, 0], masks[t, 1], masks[t, 2], masks[t, 3]
-    )
+def _evaluate_qubit_terms(state, observables, out):
+    """Contract each term once, then accumulate in the original order."""
+    masks = observables.masks
+    values = np.empty(masks.shape[0], dtype=np.complex128)
+    for t in prange(values.size):  # pylint: disable=not-an-iterable
+        values[t] = qubit_statevector_term(
+            state, masks[t, 0], masks[t, 1], masks[t, 2], masks[t, 3]
+        )
+    offsets = observables.offsets
+    for i in range(out.size):
+        total = 0.0 + 0.0j
+        for t in range(offsets[i], offsets[i + 1]):
+            total += observables.weights[t] * values[observables.indices[t]]
+        out[i] = total.real
 
 
 @njit(cache=True)
 def _contract_qubit_observables(state, observables, out):
-    """Write the exact expectations for one evolved sweep entry."""
-    offsets = observables.offsets
-    for i in range(out.size):
-        total = 0.0 + 0.0j
-        for t in range(offsets[i], offsets[i + 1]):
-            total += _weighted_term(state, observables, t)
-        out[i] = total.real
+    """Sweep workers already run in parallel, so run the term loop serially."""
+    _evaluate_qubit_terms(state, observables, out)
 
 
 @njit(cache=True, parallel=True)
 def _parallel_qubit_expectations(state, observables):
-    """Share one state across terms, then sum in the original order."""
-    terms = np.empty_like(observables.weights)
-    for t in prange(terms.size):  # pylint: disable=not-an-iterable
-        terms[t] = _weighted_term(state, observables, t)
-    offsets = observables.offsets
-    out = np.empty(offsets.size - 1, dtype=np.float64)
-    for i in range(out.size):
-        total = 0.0 + 0.0j
-        for t in range(offsets[i], offsets[i + 1]):
-            total += terms[t]
-        out[i] = total.real
+    """Share one state across workers for the term loop."""
+    out = np.empty(observables.offsets.size - 1, dtype=np.float64)
+    _evaluate_qubit_terms(state, observables, out)
     return out
 
 
