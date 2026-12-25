@@ -217,13 +217,16 @@ def _run_single_pass(
     else:
         indices = _sample_indices(state, execution.measurement, context.shots, rng)
     reporting = _reporting_by_clbit(execution.plan)
-    # Without readout confusion, shots with the same sampled index report the
-    # same digits, so decode each distinct index once. This is faster when
-    # outcomes repeat (many shots, few measured subsystems); when nearly every
-    # shot is unique it costs one extra sort. Confusion draws per shot.
+    # Without readout confusion, decode each distinct index only once.
+    # Bound the histogram by the shot count, even on a large state.
     index_counts = None
     if all(confusion is None for _map, confusion in reporting.values()):
-        indices, index_counts = np.unique(indices, return_counts=True)
+        if prod(context.system_dims) <= len(indices):
+            histogram = np.bincount(indices)
+            indices = np.flatnonzero(histogram)
+            index_counts = histogram[indices]
+        else:
+            indices, index_counts = np.unique(indices, return_counts=True)
     levels = execution.measurement.levels if execution.measurement else None
     if levels is None or not measurements:
         rows = _decode_engine_indices_to_clbit_rows(
@@ -241,6 +244,17 @@ def _run_single_pass(
             if clbit not in written:
                 rows[:, clbit] = digit
     _apply_measurement_reporting(rows, reporting, rng)
+    # A full readout in public order maps sorted basis indices directly to
+    # distinct, lexicographically ordered rows, including mixed radices.
+    width = len(context.system_dims)
+    if (
+        index_counts is not None
+        and levels is None
+        and len(reporting) == width
+        and all(q + c == width - 1 for q, c in measurements)
+        and all(mapping is None for mapping, _ in reporting.values())
+    ):
+        return rows, index_counts
     # Indices differing only in unmeasured subsystems report the same key;
     # weighting by index counts merges them.
     return reduce_to_counts(rows, index_counts)
