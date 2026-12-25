@@ -1,34 +1,26 @@
-"""Numba inner kernels for the expectation-value pass.
+"""Numba kernels for expectation values.
 
-Same arithmetic as the NumPy kernels in ``numpy_kernels._expectation``, same term
-algebra (see that module for why a term is a phased permutation) - only the innermost
-sweep over ``2**n`` amplitudes moves into compiled code. The term loop, the mask
-packing, and the coefficient bookkeeping stay in Python, where they cost
-O(factors) and never touch the state.
-
-The caller's per-subsystem place values are translated into the small bit
-masks (or passed as strides) before these kernels run, so the compiled loops
-never need to know which subsystem is most significant and never permute or
-copy the state.
-
-The win is not "NumPy is slow". It is that the NumPy form has to materialize
-what a loop can consume in flight: per term it allocates the permuted index, the
-popcount, the sign, the projector mask, and the gathered ``state[permuted]`` -
-five full-length temporaries, one of them a fancy-index gather that reads memory
-in permuted order. The compiled loop keeps the running sum in a register and
-touches each amplitude once.
-
+Both runtimes use the same term masks and mixed-dimension tables. Compiled
+qubit sweeps pack the observables once and contract each state in its worker.
+Other workflows call the term kernels individually.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import NamedTuple
 
 import numpy as np
 from numba import njit
 
 from .....observable import _Factors
-from ..numpy_kernels._expectation import _layout, _sum_terms, _table, _term_masks
+from ..numpy_kernels._expectation import (
+    _layout,
+    _sum_terms,
+    _table,
+    _term_masks,
+    _y_count,
+)
 from ._apply import _advance_base, _contiguous_run, _spread_base
 
 
@@ -296,6 +288,47 @@ def qubit_density_matrix_term(
                 block += entry
         total += block
     return total
+
+
+class _QubitObservables(NamedTuple):
+    """Contiguous ranges of weighted terms, one range per observable."""
+
+    offsets: np.ndarray
+    masks: np.ndarray
+    weights: np.ndarray
+
+
+def _pack_qubit_observables(
+    observables: Sequence[tuple[tuple[float, _Factors], ...]], strides: Sequence[int]
+) -> _QubitObservables:
+    offsets = [0]
+    masks = []
+    weights = []
+    for terms in observables:
+        for coefficient, factors in terms:
+            if coefficient:
+                masks.append(_term_masks(factors, strides))
+                weights.append(coefficient * (1j ** _y_count(factors)))
+        offsets.append(len(weights))
+    return _QubitObservables(
+        np.asarray(offsets, dtype=np.int64),
+        np.asarray(masks, dtype=np.int64).reshape(-1, 4),
+        np.asarray(weights, dtype=np.complex128),
+    )
+
+
+@njit(cache=True)
+def _contract_qubit_observables(state, observables, out):
+    """Write the exact expectations for one evolved sweep entry."""
+    offsets, masks, weights = observables
+    for i in range(out.size):
+        total = 0.0 + 0.0j
+        for t in range(offsets[i], offsets[i + 1]):
+            value = qubit_statevector_term(
+                state, masks[t, 0], masks[t, 1], masks[t, 2], masks[t, 3]
+            )
+            total += weights[t] * value
+        out[i] = total.real
 
 
 def _expectation(

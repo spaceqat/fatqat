@@ -27,6 +27,11 @@ from ...._execution_contract import _RunContext
 from .....parameters import Parameter
 from ...state import EvolutionState
 from ...numerics._gate_matrices import _DENSE, _DIAGONAL, _KERNEL_SPECS
+from ...numerics.numba_kernels._expectation import (
+    _QubitObservables,
+    _contract_qubit_observables,
+    _pack_qubit_observables,
+)
 from ...numerics.numba_kernels._parametric import _FORMULAS, _fill_parametric_matrix
 from ...optimization.fusion import fuse_block
 from ..python_workflow import _PythonExecution
@@ -235,14 +240,18 @@ def _pack_sv_batch(
     )
 
 
+_NO_OBSERVABLES = _pack_qubit_observables((), ())
+
+
 def _evolve_sv_batch(
     batch: _SVBatch,
     entries: slice,
     context: _RunContext,
     *,
     initial_state: EvolutionState[np.ndarray],
+    observables: _QubitObservables = _NO_OBSERVABLES,
 ) -> np.ndarray:
-    """Return the final statevector of each entry in ``entries``, one per row.
+    """Return one row of amplitudes or exact expectations per entry.
 
     Measurement steps are skipped: a single-pass plan defers them to sampling.
     """
@@ -251,9 +260,15 @@ def _evolve_sv_batch(
     start, custom_start, start_index = _start_template(
         initial_state, context.system_dims
     )
+    # Keep one compiled signature for both result types. Only the requested
+    # output has storage, so an exact sweep never allocates a batch of states.
+    values = batch.values[entries]
+    count = observables.offsets.size - 1
+    states = np.empty((len(values), 0 if count else state_size), dtype=np.complex128)
+    expectations = np.empty((len(values), count), dtype=np.float64)
     # Positions follow `_compile_dynamic_plan`'s ``plan_arrays`` order: the step
     # sequencer (0-1) and the gate table with its backing pools (6-17).
-    return _run_sv_batch(
+    _run_sv_batch(
         *arrays[0:2],
         *arrays[6:18],
         batch.gate,
@@ -263,12 +278,16 @@ def _evolve_sv_batch(
         batch.constant,
         batch.levels,
         batch.phase_stride,
-        batch.values[entries],
+        values,
         start,
         state_size,
         custom_start,
         start_index,
+        observables,
+        states,
+        expectations,
     )
+    return expectations if count else states
 
 
 @njit(cache=True, parallel=True)
@@ -299,14 +318,16 @@ def _run_sv_batch(
     state_size,
     custom_start,
     start_index,  # basis state built when `custom_start` is false
-) -> np.ndarray:  # pragma: no cover - compiled by Numba
+    observables,
+    states,
+    expectations,
+) -> None:  # pragma: no cover - compiled by Numba
     """Bind each entry's parametric gates, then evolve it; entries run in parallel.
 
     Each entry owns the matrix pool and row multipliers it fills. A phase
     assigned to a previous gate scales its output rows directly.
     """
     n_entries = values.shape[0]
-    states = np.empty((n_entries, state_size), dtype=np.complex128)
     for entry in prange(n_entries):  # pylint: disable=not-an-iterable
         matrices = mat_flat.copy()
         gate_values = val_flat.copy()
@@ -383,5 +404,7 @@ def _run_sv_batch(
                     comp_dim_flat,
                     state_size,
                 )
-        states[entry] = state
-    return states
+        if expectations.shape[1]:
+            _contract_qubit_observables(state, observables, expectations[entry])
+        else:
+            states[entry] = state

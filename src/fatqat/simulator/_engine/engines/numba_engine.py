@@ -112,6 +112,7 @@ from ...._backends.steps import (
     ResetStep,
     ResolvedStep,
 )
+from ....observable import _Factors
 from ....result import reduce_to_counts
 from ....errors import BackendValidationError
 from .._execution_policy import (
@@ -166,6 +167,7 @@ from ..numerics.numba_kernels._fixed_photon import (
 from ..numerics.numpy_kernels._fixed_photon import _fixed_photon_probabilities
 from ..numerics.numpy_kernels._reset import _reset_superoperator
 from ..numerics.numba_kernels._expectation import (
+    _pack_qubit_observables,
     expectation_density_matrix,
     expectation_statevector,
 )
@@ -173,6 +175,7 @@ from ..optimization import fusion
 from ..state import EvolutionState
 from .ndarray_engine import _NdarrayEngine
 from .numpy_engine import NumpyFixedPhotonEngine
+from ..numerics.numpy_kernels._measurement import _strides
 from ..numerics.numpy_kernels._state import (
     _allocate_statevector,
     _allocate_density_matrix,
@@ -494,6 +497,51 @@ class NumbaSVEngine(_NdarrayEngine):
             outcome_keys, outcome_counts = reduce_to_counts(rows)
             return RawResult(outcome_keys=outcome_keys, outcome_counts=outcome_counts)
 
+    def _prepare_single_pass(
+        self,
+        plan: tuple[ResolvedStep, ...],
+        context: _RunContext,
+        policy: ExecutionPolicy,
+    ) -> _NumbaSinglePassExecution:
+        payload = self.prepare_payload(
+            plan,
+            system_dims=context.system_dims,
+            n_clbits=context.n_clbits,
+            policy=policy,
+        )
+        # Without sampling there is no per-entry generator to validate the seed.
+        if context.seed is not None and not (
+            payload.sampling.plan or context.request.counts
+        ):
+            np.random.SeedSequence(context.seed)
+        return payload
+
+    def _expectation_batch(
+        self,
+        plan: tuple[ResolvedStep, ...],
+        observables: Sequence[tuple[tuple[float, _Factors], ...]],
+        context: _RunContext,
+        policy: ExecutionPolicy,
+        initial_state: EvolutionState[np.ndarray],
+    ) -> list[tuple[float, ...]]:
+        """Contract qubit observables before each worker discards its state."""
+        dims = context.system_dims
+        if policy.workflow != "numba_single_pass" or any(d != 2 for d in dims):
+            return super()._expectation_batch(
+                plan, observables, context, policy, initial_state
+            )
+        payload = self._prepare_single_pass(plan, context, policy)
+        packed = _pack_qubit_observables(observables, _strides(dims))
+        with self._execution_scope(policy):
+            values = _evolve_sv_batch(
+                payload.batch,
+                slice(None),
+                context,
+                initial_state=initial_state,
+                observables=packed,
+            )
+        return list(map(tuple, values.tolist()))
+
     def _execute_batch(
         self,
         plan: tuple[ResolvedStep, ...],
@@ -516,17 +564,8 @@ class NumbaSVEngine(_NdarrayEngine):
         # then sample and yield each entry's state; a block is freed once all
         # of its entries are consumed.
         if policy.workflow == "numba_single_pass":
-            payload = self.prepare_payload(
-                plan,
-                system_dims=context.system_dims,
-                n_clbits=context.n_clbits,
-                policy=policy,
-            )
-            # A measurement-free state is already final. Validate a supplied
-            # seed once, since there will be no per-entry sampling generator.
+            payload = self._prepare_single_pass(plan, context, policy)
             sample = bool(payload.sampling.plan) or context.request.counts
-            if not sample and context.seed is not None:
-                np.random.SeedSequence(context.seed)
             n_entries = payload.batch.values.shape[0]
             chunk = max(1, _BATCH_STATE_BYTES // (16 * prod(context.system_dims)))
             for start in range(0, n_entries, chunk):

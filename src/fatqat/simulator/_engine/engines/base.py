@@ -331,18 +331,21 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
         )
         if not observables:
             return []
+        return self._expectation_batch(
+            plan, observables, context, policy, initial_state
+        )
+
+    def _expectation_batch(
+        self,
+        plan: tuple[ResolvedStep, ...],
+        observables: Sequence[tuple[tuple[float, _Factors], ...]],
+        context: _RunContext,
+        policy: ExecutionPolicy,
+        initial_state: EvolutionState[QuantumDataT],
+    ) -> list[tuple[float, ...]]:
+        """Contract each state as it arrives so only scalar results accumulate."""
         values = []
-        # Contract each entry as it is yielded, so only one evolved state is
-        # alive at a time; the caller keeps only the scalar values. Unlike
-        # `Simulator._execute_plan`, which collects every entry first, this
-        # interleaves engine runs with contraction, which measured ~10-20%
-        # slower for small (6-qubit) states.
-        for raw in self.execute(
-            plan,
-            context=context,
-            simulation_config=simulation_config,
-            initial_state=initial_state,
-        ):
+        for raw in self._execute_batch(plan, context, policy, initial_state):
             if raw.state is None:
                 raise RuntimeError("expectation execution returned no state")
             values.append(
