@@ -175,7 +175,7 @@ from ..numerics.numba_kernels._expectation import (
 )
 from ..optimization import fusion
 from ..state import EvolutionState
-from .ndarray_engine import _NdarrayEngine
+from .ndarray_engine import _NdarrayEngine, _row_rng
 from .numpy_engine import NumpyFixedPhotonEngine
 from ..numerics.numpy_kernels._measurement import _strides
 from ..numerics.numpy_kernels._state import (
@@ -592,6 +592,8 @@ class NumbaSVEngine(_NdarrayEngine):
             payload = self._prepare_single_pass(plan, context, policy)
             sample = bool(payload.sampling.plan) or context.request.counts
             n_entries = payload.batch.values.shape[0]
+            if sample:
+                row_rng = _row_rng(n_entries, context.seed)
             chunk = max(1, _BATCH_STATE_BYTES // (16 * prod(context.system_dims)))
             for start in range(0, n_entries, chunk):
                 with self._execution_scope(policy):
@@ -613,7 +615,7 @@ class NumbaSVEngine(_NdarrayEngine):
                             payload.sampling,
                             self._evolution_state,
                             context,
-                            np.random.default_rng(context.seed),
+                            row_rng(context.seed),
                         )
                     yield self._collect_result(context, outcomes)
                 del states

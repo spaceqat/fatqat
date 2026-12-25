@@ -22,12 +22,14 @@ from ..numerics.numpy_kernels._expectation import _term_masks
 from .base import MatrixEngine
 
 
-def _row_rng(count: int) -> Callable[[int | None], np.random.Generator]:
+def _row_rng(
+    count: int, first_seed: int | None
+) -> Callable[[int | None], np.random.Generator]:
     """Restart a seeded stream for immediate use by one row at a time."""
-    if count == 1:
+    if count == 1 or first_seed is None:
         return np.random.default_rng
-    starts = {}
-    rng = np.random.default_rng(0)
+    rng = np.random.default_rng(first_seed)
+    starts = {first_seed: rng.bit_generator.state}
 
     def restart(seed):
         if seed is None:
@@ -108,7 +110,7 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
             rotations, system_dims=dims, n_clbits=context.n_clbits, policy=policy
         )
         measure = payload.measurement
-        row_rng = _row_rng(len(states))
+        row_rng = _row_rng(len(states), context.seed)
 
         def distribution(state, gates):
             if gates:
