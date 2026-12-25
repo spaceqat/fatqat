@@ -230,14 +230,15 @@ def test_qudit_dim_gt_2_rejected():
         program_to_qasm(p, version=3)
 
 
-def test_view_bearing_program_rejected_before_scalar_ref_formatting():
+@pytest.mark.parametrize("op", [ops.RX(0.3), fc.broadcast(ops.RX, [0.3, 0.4])])
+def test_view_bearing_program_rejected_before_scalar_ref_formatting(op):
     # RegisterView-bearing programs are not QASM-exportable yet; the guard
     # must fire before to_qasm() ever tries to format a scalar ref, not
     # crash later with a missing-attribute error.
     qubits = fc.GridRegister(1, 2, name="qubits")
     p = fc.Program([qubits])
-    p.add(ops.RX(0.3), qubits.row(0))
-    with pytest.raises(QasmExportError, match="view"):
+    p.add(op, qubits.row(0))
+    with pytest.raises(QasmExportError, match="RX: cannot export a RegisterView"):
         program_to_qasm(p, version=3)
 
 

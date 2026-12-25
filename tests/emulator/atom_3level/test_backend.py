@@ -196,6 +196,30 @@ def test_atom3_coherent_statevector_is_flat_and_full_physical(
     assert abs(state[0]) < 0.999
 
 
+def test_atom3_views_and_broadcast_match_the_loop_over_single_gates(
+    atom_3level_model,
+):
+    backend = Atom3LevelEmulator(
+        atom_3level_model,
+        arrangement=fq.emulator.AtomArrangement.rectangular(1, 2, 2.0),
+        method="statevector",
+    )
+    atoms = fq.QuantumRegister(2, name="atoms")
+    grouped = fq.Program([atoms])
+    grouped.add(ops.RZ(0.3), atoms[[0, 1]])
+    grouped.add(fq.broadcast(ops.RX, [0.7, 0.2]), atoms[[1, 0]])
+    loop = fq.Program([atoms])
+    loop.add(ops.RZ(0.3), atoms[0])
+    loop.add(ops.RZ(0.3), atoms[1])
+    loop.add(ops.RX(0.7), atoms[1])
+    loop.add(ops.RX(0.2), atoms[0])
+
+    def state(program):
+        return backend.run(program).result().get_statevector().full()
+
+    assert np.allclose(state(grouped), state(loop), atol=1e-12)
+
+
 def test_atom_3level_result_shot_validation_preserves_exact_messages(
     atom_3level_model, atom_3level_calibration
 ):
@@ -557,6 +581,48 @@ def test_atom_3level_superposition_and_final_frame_unitary(
         .full()
     )
     assert not np.allclose(final, np.eye(9))
+
+
+@pytest.mark.parametrize("case", ("rz", "cz"))
+def test_atom_3level_state_methods_match_unitary_terminal_frame(
+    atom_3level_model, atom_3level_calibration, case
+):
+    program = fq.Program(2)
+    program.add(ops.RX(np.pi / 2), 0)
+    if case == "rz":
+        program.add(ops.RZ(0.37), 0)
+    else:
+        program.add(ops.RX(np.pi / 2), 1)
+        program.add(ops.CZ, (0, 1))
+
+    unitary = (
+        _backend(atom_3level_model, atom_3level_calibration, method="unitary")
+        .run(program)
+        .result()
+        .get_unitary()
+        .full()
+    )
+    expected_ket = unitary[:, 0]
+    expected_density = np.outer(expected_ket, expected_ket.conj())
+
+    statevector = (
+        _backend(atom_3level_model, atom_3level_calibration, method="statevector")
+        .run(program, result_config={"counts": False, "final_state": True})
+        .result()
+        .get_statevector()
+        .full()
+        .ravel()
+    )
+    density = (
+        _backend(atom_3level_model, atom_3level_calibration, method="density_matrix")
+        .run(program, result_config={"counts": False, "final_state": True})
+        .result()
+        .get_density_matrix()
+        .full()
+    )
+
+    assert np.allclose(statevector, expected_ket, atol=1e-4)
+    assert np.allclose(density, expected_density, atol=1e-4)
 
 
 @pytest.mark.parametrize("count", (1, 2, 3, 4))

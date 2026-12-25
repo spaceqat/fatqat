@@ -15,9 +15,12 @@ def test_interaction_frequency_counts_logical_two_qubit_operations():
     program.add(ops.CX, (0, 1))
     program.add(ops.CZ, (0, 1))
     program.add(ops.CX, (1, 2))
+    qubits = program.quantum_registers[0]
+    program.add(fq.broadcast(ops.CPhase, [0.1]), (qubits[[2]], qubits[[1]]))
 
     graph = _build_interaction_frequency_graph(program)
 
+    assert program.dag().nodes[-1].name == "CPhase"
     assert len(graph.nodes) == 3
     assert (
         graph.edge_between(
@@ -29,7 +32,7 @@ def test_interaction_frequency_counts_logical_two_qubit_operations():
         graph.edge_between(
             program.quantum_registers[0][1], program.quantum_registers[0][2]
         ).count
-        == 1
+        == 2
     )
 
 

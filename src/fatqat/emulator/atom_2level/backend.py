@@ -23,7 +23,7 @@ from ...noise.lindblad import (
     transition_relaxation_lindblad_rule,
 )
 from ...operations import Barrier, Measurement, PulseOperation, Reset
-from ...program import Program, _AppliedOperation
+from ...program import Program, _AppliedOperation, _AppliedOperationArray
 from .._core.backend import _PulseBackend
 from .._core.config import _EmulatorConfig
 from .._core.lindblad import _lindblad_noise_rejection_reasons
@@ -65,8 +65,10 @@ def _default_lindblad_map() -> LindbladImplementationMap:
 class Atom2LevelEmulator(_PulseBackend):
     """Emulate global two-level Rydberg controls on a fixed arrangement.
 
-    Every run starts with each site in ``|g>``. The built-in gate map is empty,
-    so programs normally use channel-addressed ``PulseOperation`` values.
+    Every run starts with each site in ``|g>``. The default gate map is empty,
+    so programs normally use global ``PulseOperation`` values. Place any
+    measurements at the end of the program. Reset and classically conditioned
+    operations are unsupported.
 
     Args:
         model: Two-level atom model created with
@@ -144,7 +146,7 @@ class Atom2LevelEmulator(_PulseBackend):
             if isinstance(instruction, Measurement):
                 measurement_suffix = True
                 continue
-            if not isinstance(instruction, _AppliedOperation):
+            if not isinstance(instruction, (_AppliedOperation, _AppliedOperationArray)):
                 raise BackendValidationError(
                     "two-level atom program contains an unknown source instruction"
                 )

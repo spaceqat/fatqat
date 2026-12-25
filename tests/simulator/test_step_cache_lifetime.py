@@ -148,6 +148,44 @@ def test_sweep_keeps_fixed_resolutions_and_releases_replaced_rows(monkeypatch, m
         assert np.allclose(getattr(result, accessor)(), getattr(reference, accessor)())
 
 
+@pytest.mark.parametrize("method", ["density_matrix", "superop"])
+def test_fused_sweep_reuses_only_the_fixed_noisy_gate(monkeypatch, method):
+    pytest.importorskip("numba")
+    from fatqat.simulator._engine.numerics.numba_kernels import _matrix_cache
+
+    noise = fq.NoiseModel()
+    noise.add(fq.noise.AmplitudeDamping(p=0.2), operation=ops.H)
+    noise.add(fq.noise.AmplitudeDamping(p=0.25), operation=ops.RY)
+    theta = fq.Parameter("theta")
+    program = fq.Program(1)
+    program.add(ops.H, 0)
+    program.add(ops.RY(theta), 0)
+    angles = [0.0, 0.4, np.pi]
+    options = {"shots": 0, "result_config": {"counts": False, "final_state": True}}
+    reference = Simulator(method, runtime="numpy", noise=noise)
+    backend = Simulator(method, runtime="numba", noise=noise)
+    build = _matrix_cache._kraus_superop_kernel
+    builds = 0
+
+    def count_build(operators):
+        nonlocal builds
+        builds += 1
+        return build(operators)
+
+    monkeypatch.setattr(_matrix_cache, "_kraus_superop_kernel", count_build)
+    rows = backend.run_sweep(
+        program, {theta: angles}, execution_config={"fusion": True}, **options
+    ).result()
+    # The noisy H is fixed, while every RY has a different angle.
+    assert builds == 1 + len(angles)
+    accessor = f"get_{method}"
+    for angle, row in zip(angles, rows, strict=True):
+        expected = reference.run(program.assign_parameters({theta: angle}), **options)
+        np.testing.assert_allclose(
+            getattr(row, accessor)(), getattr(expected.result(), accessor)(), atol=1e-12
+        )
+
+
 def test_superop_retains_only_active_reset_resolutions(monkeypatch):
     pytest.importorskip("numba")
     backend = Simulator("superop", runtime="numba")

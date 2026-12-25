@@ -1,14 +1,15 @@
-"""Private logical program graph extraction."""
+"""Private source instruction and logical interaction graph extraction."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from ._broadcast import _element_operation
 from .operations import Barrier, Measurement, Pair, Put, Unpair
-from .registers import RegisterRef, RegisterView, _view_members
+from .registers import RegisterRef
 
 if TYPE_CHECKING:
     from .program import Program
@@ -80,7 +81,7 @@ class _DependencyEdge:
 
 @dataclass(frozen=True, slots=True)
 class _InstructionDAG:
-    """Immutable, hardware-independent logical instruction dependency graph."""
+    """Immutable source instruction dependency graph."""
 
     nodes: tuple[_InstructionNode, ...]
     edges: tuple[_DependencyEdge, ...]
@@ -174,36 +175,10 @@ def _is_hardware_instruction(step: Any) -> bool:
     """Return whether an instruction belongs to a backend-specific timeline."""
     if isinstance(step, Measurement):
         return False
-    operation = step.operation
+    operation = _element_operation(step.operation, 0)
     return isinstance(operation, (type(Put), type(Pair), type(Unpair))) or bool(
         getattr(operation, "_is_direct_control", False)
     )
-
-
-def _expanded_targets(targets: Iterable[Any]) -> tuple[RegisterRef, ...]:
-    """Flatten grouped targets into the scalar refs they touch."""
-    values = tuple(targets)
-    if not any(isinstance(target, RegisterView) for target in values):
-        return tuple(values)
-
-    groups = tuple(
-        _view_members(target) if isinstance(target, RegisterView) else (target,)
-        for target in values
-    )
-    if len(groups) == 1:
-        occurrences = ((member,) for member in groups[0])
-    else:
-        occurrences = zip(*groups, strict=True)
-
-    flattened: list[RegisterRef] = []
-    seen: set[tuple[int, int]] = set()
-    for occurrence in occurrences:
-        for ref in occurrence:
-            key = _ref_key(ref)
-            if key not in seen:
-                flattened.append(ref)
-                seen.add(key)
-    return tuple(flattened)
 
 
 def _node_info(
@@ -225,8 +200,9 @@ def _node_info(
             tuple(step.outputs),
         )
 
-    operation = step.operation
-    targets = _expanded_targets(step.targets)
+    elements = step.elements()
+    operation = elements[0].operation
+    targets = tuple(ref for element in elements for ref in element.targets)
     is_pair = isinstance(operation, type(Pair))
     is_unpair = isinstance(operation, type(Unpair))
     is_barrier = isinstance(operation, type(Barrier))
@@ -238,6 +214,8 @@ def _node_info(
         node_type = "pair"
     elif is_unpair:
         node_type = "unpair"
+    elif operation._is_direct_control:
+        node_type = "pulse"
     else:
         node_type = "operation"
     return (
@@ -252,12 +230,9 @@ def _node_info(
 def _build_instruction_dag(program: Program) -> _InstructionDAG:
     """Build the private dependency DAG for a program.
 
-    The builder deliberately consumes ``Program._instructions``. This is a
-    circuit-level graph: it knows about logical quantum resources, classical
-    predicates, and barriers, but it does not inspect a device topology or
-    decide whether a two-qubit gate is physically legal.
-
-    Every dependency points from an earlier source position to a later one, so a malformed or cyclic graph cannot be introduced by this extraction strategy. Multiple reasons between the same pair of nodes are retained because they are useful to future renderers and diagnostics.
+    Dependencies follow source order on register slots. Direct pulse blocks
+    fence the instruction stream because their channels address physical
+    resources. Device topology and legality are checked by the backend.
     """
     nodes: list[_InstructionNode] = []
     edges: list[_DependencyEdge] = []
@@ -265,7 +240,11 @@ def _build_instruction_dag(program: Program) -> _InstructionDAG:
 
     last_quantum: dict[tuple[int, int], int] = {}
     last_classical_write: dict[tuple[int, int], int] = {}
+    classical_readers: dict[tuple[int, int], list[int]] = {}
     last_barrier: dict[tuple[int, int], int] = {}
+    last_pulse: int | None = None
+    # The current sinks cover all earlier nodes by reachability.
+    sinks: dict[int, None] = {}
 
     def add_edge(source: int, target: int, reason: str) -> None:
         if source == target:
@@ -274,12 +253,9 @@ def _build_instruction_dag(program: Program) -> _InstructionDAG:
         if key not in edge_keys:
             edges.append(_DependencyEdge(source, target, reason))
             edge_keys.add(key)
+            sinks.pop(source, None)
 
     for program_index, step in enumerate(program._instructions):
-        if _is_hardware_instruction(step):
-            # Hardware directives are not logical circuit nodes and must not
-            # affect the generic DAG.
-            continue
         (
             operation_name,
             targets,
@@ -288,6 +264,13 @@ def _build_instruction_dag(program: Program) -> _InstructionDAG:
             outputs,
         ) = _node_info(step)
         node_id = program_index
+
+        if node_type == "pulse":
+            for previous in tuple(sinks):
+                add_edge(previous, node_id, "pulse")
+            last_pulse = node_id
+        elif last_pulse is not None:
+            add_edge(last_pulse, node_id, "pulse")
 
         target_keys = tuple(_ref_key(ref) for ref in targets)
         for key in target_keys:
@@ -300,9 +283,11 @@ def _build_instruction_dag(program: Program) -> _InstructionDAG:
 
         if condition:
             for ref, _ in condition:
-                previous = last_classical_write.get(_ref_key(ref))
+                key = _ref_key(ref)
+                previous = last_classical_write.get(key)
                 if previous is not None:
                     add_edge(previous, node_id, "classical")
+                classical_readers.setdefault(key, []).append(node_id)
 
         node = _InstructionNode(
             node_id=node_id,
@@ -329,7 +314,11 @@ def _build_instruction_dag(program: Program) -> _InstructionDAG:
             previous = last_classical_write.get(key)
             if previous is not None:
                 add_edge(previous, node_id, "classical")
+            for reader in classical_readers.pop(key, []):
+                add_edge(reader, node_id, "classical")
             last_classical_write[key] = node_id
+
+        sinks[node_id] = None
 
     return _InstructionDAG(
         nodes=tuple(nodes),
@@ -341,19 +330,11 @@ def _build_instruction_dag(program: Program) -> _InstructionDAG:
 def _interaction_pairs(step: Any) -> tuple[tuple[RegisterRef, RegisterRef], ...]:
     """Return every logical pair occurrence in one exact two-target operation."""
     operation = getattr(step, "operation", None)
-    if operation is None or operation.num_subsystems != 2:
+    if operation is None or _element_operation(operation, 0).num_subsystems != 2:
         return ()
-    raw_targets = tuple(step.targets)
-    if not any(isinstance(target, RegisterView) for target in raw_targets):
-        return ((raw_targets[0], raw_targets[1]),)
-
-    groups = tuple(
-        _view_members(target) if isinstance(target, RegisterView) else (target,)
-        for target in raw_targets
+    return tuple(
+        (element.targets[0], element.targets[1]) for element in step.elements()
     )
-    if len(groups) != 2:
-        return ()
-    return tuple(zip(*groups, strict=True))
 
 
 def _build_interaction_frequency_graph(program: Program) -> _InteractionFrequencyGraph:
@@ -361,7 +342,6 @@ def _build_interaction_frequency_graph(program: Program) -> _InteractionFrequenc
 
     The graph counts source-level two-target logical operations, including conditionally executed operations as potential interactions. It excludes backend directives such as Put, Pair, Unpair, and direct pulse controls; those are not logical circuit interactions.
     """
-    dag = _build_instruction_dag(program)
     nodes = tuple(
         ref
         for register in program.quantum_registers
@@ -371,8 +351,10 @@ def _build_interaction_frequency_graph(program: Program) -> _InteractionFrequenc
     node_order = {key: index for index, key in enumerate(node_keys)}
     counts: dict[tuple[tuple[int, int], tuple[int, int]], int] = {}
 
-    for node in dag.nodes:
-        for first, second in _interaction_pairs(node.instruction):
+    for step in program._instructions:
+        if _is_hardware_instruction(step):
+            continue
+        for first, second in _interaction_pairs(step):
             first_key = _ref_key(first)
             second_key = _ref_key(second)
             if first_key not in node_keys or second_key not in node_keys:

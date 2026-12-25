@@ -6,10 +6,11 @@ pulse-resolved physical simulation, use the models in ``fatqat.emulator``.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
-from itertools import batched, chain
+from itertools import chain, islice
 from typing import Any
 
 import numpy as np
@@ -24,6 +25,7 @@ from ..estimator._planning import (
     _validate_observable_targets,
 )
 from .._parameter_binding import (
+    _has_parameters,
     _normalize_parameter_batch,
     _raise_for_unbound_parameters,
 )
@@ -65,7 +67,12 @@ from .._backends.backend_utils import (
     _validate_result_shots,
 )
 from . import planning
-from ._engine.state import BasisState, EvolutionState, _LoweredBasisState
+from ._engine.state import (
+    BasisState,
+    EvolutionState,
+    _LoweredBasisState,
+    _copy_classical_state,
+)
 from ._execution_contract import (
     _RunContext,
     _PlanFacts,
@@ -75,6 +82,7 @@ from ._execution_contract import (
     _SimulatorResultConfig,
 )
 from .._backends.view_normalization import ProgramInstruction, _break_grouped_operations
+from .._broadcast import _element_operation
 from .._backends.steps import (
     ApplyChannelStep,
     ApplyMatrixStep,
@@ -156,8 +164,9 @@ class Simulator:
     ``rho.reshape(-1, order="F")``.
 
     The generic simulator accepts qubits, qudits, and mixed local dimensions.
-    Hardware-profile subclasses narrow the native gate set and resource layout
-    while preserving the same run and result contract.
+    Its default layout assigns integer labels starting at 0 in register
+    declaration order. Array basis indices use subsystem 0 as the most
+    significant factor.
 
     A backend may be reused for sequential runs. Use a separate instance for
     each concurrent caller.
@@ -211,7 +220,8 @@ class Simulator:
                 ``"superop"``. Names are case-insensitive; ``"SV"`` and
                 ``"DM"`` are accepted aliases.
             runtime: ``"numpy"`` or ``"numba"``, ``None`` (default) uses
-                the current simulator default.
+                the current simulator default, initially ``"numba"``. Runtime
+                names are case-insensitive.
             implementation_map: Matrix, channel, and custom-operation implementations.
                 ``None`` uses ``default_matrix_implementation_map()``.
             noise: Noise model applied to every run. ``None`` means ideal
@@ -446,18 +456,19 @@ class Simulator:
                 ),
                 classical_allocation=_ClassicalAllocation.from_program(program),
             )
-        operations = _break_grouped_operations(program._instructions)
+        operations = program._instructions
         if parameter_values is None:
-            _raise_for_unbound_parameters(program._instructions)
-        # pylint: disable-next=fixme
-        # TODO: Support custom operations in run_sweep.
+            _raise_for_unbound_parameters(operations)
+        # A custom operation without parameters is shared by every row.
         elif any(
-            isinstance(step, _AppliedOperation)
-            and isinstance(step.operation, CustomOperation)
+            not isinstance(step, Measurement)
+            and isinstance(_element_operation(step.operation, 0), CustomOperation)
+            and _has_parameters(step.operation)
             for step in operations
         ):
             raise UnsupportedOperationError(
-                "run_sweep does not support custom operations"
+                "run_sweep does not support a custom operation that holds a "
+                "parameter; give a parameterized gate a matrix rule instead"
             )
         plan = tuple(self._lower(operations, context))
         if parameter_values is not None:
@@ -477,7 +488,7 @@ class Simulator:
     ) -> Job[Result]:
         """Validate and execute one program.
 
-        The returned job is eager and already terminal. Program and option
+        Execution finishes before the job is returned. Program and option
         validation errors raise directly. Execution errors follow the
         ``error_handling`` option described below.
 
@@ -486,7 +497,8 @@ class Simulator:
                 carries its required resource layout.
             shots: Circuit repetitions. Counts require a positive integer. An
                 explicitly requested stochastic final state requires exactly
-                one shot; deterministic state-only runs ignore this value.
+                one shot. Deterministic state-only and operator runs ignore
+                this value.
             resource_layout: Assignment from every program quantum reference
                 to a device label. It must be complete, one-to-one, and
                 compatible with the backend. The documented backend default
@@ -508,19 +520,22 @@ class Simulator:
                   non-negative sampling seed. Booleans are rejected; ``None``
                   uses fresh entropy. A negative value is rejected during
                   execution and follows ``error_handling``. A
-                  fixed seed reproduces counts only for the same method,
-                  runtime, shot count, parallelism settings, and result
-                  requests.
+                  fixed seed reproduces samples with the same program,
+                  settings, FatQat version, and execution environment.
                 - ``"shot_parallelism"`` (``str``, default ``"auto"``): How
                   independent shots run: ``"auto"``, ``"serial"``,
                   ``"threads"``, or ``"processes"``. Explicit parallel modes
-                  require an eligible counts-only run with at least two shots
-                  and workers. Threads require a compatible Numba statevector
-                  run.
+                  require independently evolved shots and counts-only output,
+                  with at least two shots and workers. For example, applying
+                  a gate to a qubit after measuring it requires per-shot
+                  evolution. Sampling only terminal measurements from one
+                  evolution is ineligible. Threads require a compatible
+                  Numba statevector run.
                 - ``"kernel_parallelism"`` (``str``, default ``"auto"``):
                   Numerical work within one shot: ``"auto"``, ``"serial"``,
-                  or ``"threads"``. Threads require Numba and cannot be
-                  requested with parallel shots.
+                  or ``"threads"``. Threads require a compatible Numba
+                  engine and cannot be requested together with explicit shot
+                  parallelism.
                 - ``"max_workers"`` (``int | None``, default ``None``):
                   Positive concurrency limit. ``None`` uses the runtime
                   limit; ``1`` conflicts with an explicit parallel request.
@@ -530,9 +545,22 @@ class Simulator:
                   ``result()`` re-raises the original exception. Input and
                   configuration validation always raise directly. Engine
                   planning errors follow this option.
-                - ``"fusion"`` (``bool``, default ``False``): Whether to
-                  combine compatible adjacent operations. ``True`` requires
-                  Numba with ``density_matrix``, ``unitary``, or ``superop``.
+                - ``"fusion"`` (``bool``, default ``False``): ``True`` allows
+                  the engine to merge compatible operations. It is
+                  accepted for ``statevector`` and ``density_matrix`` on
+                  either runtime, and for ``unitary`` and ``superop`` on
+                  Numba. NumPy rejects it for ``unitary`` and ``superop``.
+                  State evolution may group gates across intervening gates
+                  on disjoint targets. Gates on each subsystem keep their
+                  order. Measurements, resets, noise channels, classical
+                  conditions and custom operation callbacks separate groups.
+                  The engine may skip merging when little work would be
+                  saved. Rounding and individual samples can change.
+                  It is rejected when the run tracks atom occupancy, so
+                  ``AtomArraySimulator`` always rejects it. Do not use it with
+                  a custom operation that enables occupancy during the run.
+                  The run does not check this case, and the result can be
+                  wrong.
 
                 Unknown or incompatible entries are rejected.
             result_config: Optional output requests. Accepted keys are:
@@ -547,10 +575,10 @@ class Simulator:
                   deterministic. A requested stochastic state requires
                   ``shots == 1``.
                 - ``"final_classical_state"`` (``bool``, default ``False``):
-                  Whether to return one shot's final ``ClassicalState``
-                  (register digits and site occupancy). It is stochastic under
-                  the same conditions as the final state and then requires
-                  ``shots == 1``. Operator methods reject it.
+                  Whether to return one shot's final ``ClassicalState``,
+                  including the classical register digits. As with the final
+                  quantum state, a stochastic result requires ``shots == 1``.
+                  Operator methods reject it.
             simulation_config: Deprecated alias for ``execution_config``,
                 to be removed before fatqat 0.1.0.
 
@@ -622,6 +650,8 @@ class Simulator:
         validated before execution and stored as NumPy arrays, so a custom
         matrix rule may receive a row's value as a NumPy scalar. One explicit
         seed is reused for every row, so sampled row errors can be correlated.
+        A custom operation may appear in the program, but it cannot hold a
+        parameter.
         Batch validation errors raise directly. Failures while binding or
         executing any row follow ``run()``'s error-handling policy; no partial
         list is exposed.
@@ -637,45 +667,15 @@ class Simulator:
             initial_state: Quantum array, ``BasisState``, or ``EvolutionState``
                 used to initialize every shot in every row, following the same
                 rules as ``run()``.
-            execution_config: Controls reused for every row. Accepted keys:
-
-                - ``"seed"`` (``int | None``, default ``None``): Use a
-                  non-negative sampling seed; booleans are rejected. ``None``
-                  uses fresh entropy for each row. A negative value fails
-                  during execution and follows ``error_handling``.
-                - ``"shot_parallelism"`` (``str``, default ``"auto"``):
-                  ``"auto"``, ``"serial"``, ``"threads"``, or
-                  ``"processes"``. Explicit parallel modes require an
-                  eligible counts-only run with at least two shots and
-                  workers. Threads require a compatible Numba statevector run.
-                - ``"kernel_parallelism"`` (``str``, default ``"auto"``):
-                  ``"auto"``, ``"serial"``, or ``"threads"``. Threads
-                  require Numba and cannot be requested with parallel shots.
-                - ``"max_workers"`` (``int | None``, default ``None``):
-                  Positive concurrency limit. ``None`` uses the runtime
-                  limit; ``1`` conflicts with an explicit parallel request.
-                - ``"error_handling"``: Same values, default, and behavior as
-                  ``run()``.
-                - ``"fusion"`` (``bool``, default ``False``): Whether to
-                  combine compatible operations. ``True`` requires Numba with
-                  ``density_matrix``, ``unitary``, or ``superop``.
-
-                Unknown or incompatible entries are rejected.
-            result_config: Output requests reused for every row. Accepted keys:
-
-                - ``"counts"`` (``bool | None``, default ``None``): Histogram
-                  of the final classical register. ``None`` enables it when
-                  the program measures; counts require an integer
-                  ``shots > 0``.
-                - ``"final_state"`` (``bool | None``, default ``None``):
-                  Method-native state or map. ``None`` enables it when the
-                  result is deterministic; a requested stochastic state
-                  requires ``shots == 1``.
-                - ``"final_classical_state"`` (``bool``, default ``False``):
-                  Each row's final ``ClassicalState``, with the same rules as
-                  ``run()``.
-
-                ``True`` requests a field and ``False`` suppresses it.
+            execution_config: Per-run controls reused for every row. Accepts
+                the same keys, values, and restrictions as ``Simulator.run()``:
+                ``seed``, ``shot_parallelism``, ``kernel_parallelism``,
+                ``max_workers``, ``error_handling``, and ``fusion``. If
+                ``seed`` is omitted or ``None``, each row uses fresh entropy.
+            result_config: Output requests applied to every row. Accepts
+                ``counts``, ``final_state``, and ``final_classical_state``,
+                with the same defaults and shot requirements as
+                ``Simulator.run()``.
             simulation_config: Deprecated alias for ``execution_config``,
                 to be removed before fatqat 0.1.0.
 
@@ -854,7 +854,8 @@ class Simulator:
             )
         if isinstance(initial, EvolutionState):
             return EvolutionState(
-                quantum=initial.quantum, classical=deepcopy(initial.classical)
+                quantum=initial.quantum,
+                classical=_copy_classical_state(initial.classical),
             )
         return EvolutionState(quantum=initial)
 
@@ -1055,6 +1056,7 @@ class Simulator:
             if raw.state is None or raw.classical_state is None:
                 raise RuntimeError("expectation base execution returned no state")
             yield EvolutionState(quantum=raw.state, classical=raw.classical_state)
+            del raw
 
     def _execute_exact_expectation(
         self,
@@ -1144,6 +1146,8 @@ class Simulator:
             )
             for child_seed, bound in zip(child_seeds, bound_occurrences, strict=True)
         ]
+        # Only the integer seeds are needed when replaying term streams.
+        del child_seeds
 
         def sample_terms(
             base_states: Sequence[EvolutionState] | None,
@@ -1195,11 +1199,21 @@ class Simulator:
             # each chunk is evolved, sampled by every term, then released.
             # Small states fit in one chunk, so their terms run back to back.
             states = self._execute_expectation_base(execution)
-            first = next(states)
-            rows = max(1, _SAMPLED_BASE_STATE_BYTES // first.quantum.nbytes)
+            terms = [
+                (bound.engine_factors, bound.tail, context)
+                for bound, context in zip(bound_occurrences, contexts, strict=True)
+            ]
             statistics = []
-            for chunk in batched(chain([first], states), rows):
-                statistics.extend(sample_terms(chunk))
+            for first in states:
+                # batched() reserves the full capacity even for a single row.
+                # Grow with actual entries and release them before refilling.
+                rows = max(1, _SAMPLED_BASE_STATE_BYTES // first.quantum.nbytes)
+                chunk = [first, *islice(states, rows - 1)]
+                direct = self._engine.sample_term_statistics(
+                    chunk, terms, execution.simulation
+                )
+                statistics.extend(direct if direct is not None else sample_terms(chunk))
+                del first, chunk
         occurrences = tuple(bound.occurrence for bound in bound_occurrences)
         return [
             _combine_term_statistics(constants, occurrences, entry, shots=shots)
@@ -1220,11 +1234,8 @@ class Simulator:
         job; no partial list is exposed.
         """
         try:
-            # Run every entry before assembling any result. Every result is
-            # returned, so consuming `execute` lazily saves no memory here, and
-            # interleaving assembly with execution measured ~5-10% slower
-            # for 6 qubit-circuit.
-            raws = list(
+            # Interleaving result assembly with evolution slowed small sweeps.
+            raws = deque(
                 self._engine.execute(
                     execution.plan,
                     context=context,
@@ -1232,17 +1243,7 @@ class Simulator:
                     initial_state=execution.initial_state,
                 )
             )
-            results = [
-                self._assemble_result(
-                    raw=raw,
-                    config=config,
-                    simulation=execution.simulation,
-                    lowering=execution.lowering,
-                    request=context.request,
-                    shots=context.shots,
-                )
-                for raw in raws
-            ]
+            results = self._assemble_batch(raws, execution, config, context)
         except Exception as exc:  # execution-stage failure
             if execution.simulation.error_handling == "raise":
                 raise
@@ -1401,6 +1402,15 @@ class Simulator:
                 "fusion=True is not supported by the selected matrix engine; fusion "
                 "does not control compiled multi-shot execution"
             )
+        # A fused gate skips its whole block when one site is empty.
+        if (
+            simulation_config.fusion
+            and execution.initial_state.classical.occupied is not None
+        ):
+            raise BackendValidationError(
+                "fusion=True is not supported when the run tracks atom occupancy. "
+                "Run with fusion=False."
+            )
         if (
             simulation_config.shot_parallelism == "processes"
             and not capabilities.supports_process_shots
@@ -1449,65 +1459,90 @@ class Simulator:
             )
 
     # --- execution ---
+    def _assemble_batch(
+        self,
+        raws: deque[RawResult[np.ndarray]],
+        execution: _PreparedExecution,
+        config: _SimulatorResultConfig,
+        context: _RunContext,
+    ) -> list[Result]:
+        """Resolve shared settings and axes once, with independent results."""
+        request = context.request
+        settings = asdict(execution.simulation)
+        outputs = asdict(config)
+        outputs.update(counts=request.counts, final_state=request.final_state)
+        # Backend extensions may have nested, mutable configuration fields.
+        scalar = all(
+            value is None or type(value) in (bool, int, float, str)
+            for value in chain(settings.values(), outputs.values())
+        )
+        copy_config = dict.copy if scalar else deepcopy
+        axes = None
+        if request.final_state:
+            lowering = execution.lowering
+            axes = _describe_state_axes(
+                tuple(reversed(lowering.engine_allocation.device_operands)),
+                lowering.resource_layout,
+            )
+        results = []
+        # Release each row's count arrays as its public dictionary is built.
+        while raws:
+            metadata = {
+                "shots": context.shots,
+                "backend_name": type(self).__name__,
+                "method": self._state_field,
+                "runtime": self._runtime,
+                "execution_config": copy_config(settings),
+                # Deprecated key; remove with the simulation_config keyword.
+                "simulation_config": copy_config(settings),
+                "result_config": copy_config(outputs),
+            }
+            if axes is not None:
+                metadata["state_axes"] = [axis.copy() for axis in axes]
+            results.append(
+                self._assemble_result(
+                    raw=raws.popleft(),
+                    config=config,
+                    execution=execution,
+                    request=request,
+                    metadata=metadata,
+                )
+            )
+        return results
+
     def _assemble_result(
         self,
         *,
         raw: RawResult[np.ndarray],
         config: _SimulatorResultConfig,
-        simulation: _SimulationConfig,
-        lowering: _LoweringContext,
+        execution: _PreparedExecution,
         request: _ResultRequest,
-        shots: int,
+        metadata: dict[str, Any],
     ) -> Result:
         """Build one public result without depending on execution routing."""
-        engine_allocation = lowering.engine_allocation
-        classical_allocation = lowering.classical_allocation
-        classical_dims = classical_allocation.classical_dims
         counts = None
-        state = raw.state
-        state_requested = request.final_state
         available: set[str] = set()
         if request.counts:
             counts = counts_dict_from_arrays(raw.outcome_keys, raw.outcome_counts)
             available.add("counts")
-        if state_requested:
+        if request.final_state:
             available.add(self._state_field)
         if request.final_classical_state:
             available.add("classical_state")
 
         extra_data = self._additional_result_data(
             config=config,
-            simulation=simulation,
+            simulation=execution.simulation,
             raw=raw,
         )
-        effective_result_config = asdict(config)
-        effective_result_config.update(
-            counts=request.counts,
-            final_state=state_requested,
-        )
-        metadata = {
-            "shots": shots,
-            "backend_name": type(self).__name__,
-            "method": self._state_field,
-            "runtime": self._runtime,
-            "execution_config": asdict(simulation),
-            # Deprecated key; remove with the simulation_config keyword.
-            "simulation_config": asdict(simulation),
-            "result_config": effective_result_config,
-        }
-        if state_requested:
-            metadata["state_axes"] = _describe_state_axes(
-                tuple(reversed(engine_allocation.device_operands)),
-                lowering.resource_layout,
-            )
         return Result(
             counts=counts,
             available=frozenset(available),
-            classical_dims=classical_dims,
+            classical_dims=execution.lowering.classical_allocation.classical_dims,
             data=extra_data,
             metadata=metadata,
             classical_state=raw.classical_state,
-            **{self._state_field: state},
+            **{self._state_field: raw.state},
         )
 
     def _additional_result_data(
@@ -1542,18 +1577,20 @@ class Simulator:
         or result defaults. Plan facts are derived from the finished plan by
         `_lower_program`, so they cannot drift from what will execute.
 
-        The caller supplies a scalar-only instruction stream and the run's
-        private lowering context. `context.resource_layout` is used for
+        The caller supplies the program's instructions as written and the
+        run's private lowering context. `context.resource_layout` is used for
         `MatrixImplementationMap` lookup (`device_operands`) and for
         `NoiseModel._noise_for_occurrence()` physical-selector matching (against the
         occurrence's program target refs); `context.engine_allocation` is
         used for every execution index/dimension - `ApplyMatrixStep`/
-        `MeasurementStep`/`ResetStep` targets and conditions. Grouped
-        frontend operations are expanded before this method is called.
+        `MeasurementStep`/`ResetStep` targets and conditions. This method
+        first breaks each operation on views into one operation per element;
+        a subclass that overrides it receives those operations whole.
 
         A gate whose fields hold `Parameter`s lowers to an
         `ApplyParametricMatrixStep`; only sweeps lower such programs.
         """
+        operations = _break_grouped_operations(operations)
         resource_layout = context.resource_layout
         engine_allocation = context.engine_allocation
         classical_allocation = context.classical_allocation
@@ -1574,12 +1611,22 @@ class Simulator:
                 if isinstance(step.operation, type(Barrier)):
                     continue
                 if isinstance(step.operation, type(Reset)):
-                    plan.append(
-                        planning._lower_reset(
-                            step,
+                    reset = planning._lower_reset(
+                        step,
+                        resource_layout,
+                        engine_allocation,
+                        classical_allocation,
+                    )
+                    plan.append(reset)
+                    plan.extend(
+                        planning._lower_channels(
+                            type(step.operation),
+                            step.targets,
+                            reset.condition,
                             resource_layout,
                             engine_allocation,
-                            classical_allocation,
+                            self._noise_model,
+                            self._impl_map,
                         )
                     )
                 else:
@@ -1662,8 +1709,7 @@ class Simulator:
         channel rule. Background sources, built-in damping descriptors in rate
         form, and ``ThermalRelaxation`` are rejected. For a matrix simulator,
         declare finite ``AmplitudeDamping`` or probability-form
-        ``TransitionRelaxation`` and ``PhaseDamping`` channels instead. Only
-        ``AtomArraySimulator`` accepts ``Loss``.
+        ``TransitionRelaxation`` and ``PhaseDamping`` channels instead.
 
         This validates the model as a whole, not its selectors against a
         program, concrete target dimensions, or method-specific restrictions.

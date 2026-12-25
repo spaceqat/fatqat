@@ -335,6 +335,16 @@ def test_logical_program_rejects_nonlogical_operations_without_mutation(
     assert tuple(node.name for node in program.dag().nodes) == ("H",)
 
 
+def test_logical_program_checks_the_operation_type_of_a_broadcast():
+    program = fq.LogicalProgram(2)
+    qubits = program.quantum_registers[0]
+    program.add(fq.broadcast(ops.RX, [0.1, 0.2]), qubits[[1, 0]])
+
+    with pytest.raises(ValueError, match="not a logical operation"):
+        program.add(fq.broadcast(CustomRX, [0.1, 0.2]), qubits[[1, 0]])
+    assert len(program.instructions) == 1
+
+
 def test_logical_program_rejects_direct_pulse_controls():
     model = fq.emulator.TransmonModel.from_document(
         fq.emulator.load_model_document("transmon.reference")

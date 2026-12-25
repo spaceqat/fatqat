@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from ..._pulse_values import ControlChannel, PulseControl
+from ..._serialization import _add_builtin_type
 from ...implementation import DeviceOperands
 from ...program import Program
 from ...resource_layout import ResourceLayout
@@ -61,6 +62,10 @@ class _ControlAddress(ControlChannel):
             "operands",
             _structural_operands(self.operands, "control operands"),
         )
+
+
+# Program files store control channels by this short name.
+_add_builtin_type("ControlChannel", _ControlAddress)
 
 
 @dataclass(frozen=True, slots=True)

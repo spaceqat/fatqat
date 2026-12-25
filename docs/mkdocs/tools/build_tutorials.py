@@ -159,9 +159,11 @@ def _execute_tutorial(tutorial: Tutorial, output: Path) -> dict[str, object]:
 
     matplotlib.use("Agg", force=True)
     import matplotlib.pyplot as plt
+    from matplotlib.animation import Animation
 
     plt.show = lambda *args, **kwargs: None
     namespace: dict[str, object] = {"__name__": "__main__", "__package__": None}
+    seen_animations: set[int] = set()
     figure_number = 0
     captured: dict[str, dict[str, object]] = {}
     for cell_number, code in enumerate(tutorial.code_cells, start=1):
@@ -184,7 +186,19 @@ def _execute_tutorial(tutorial: Tutorial, output: Path) -> dict[str, object]:
             ) from error
 
         figures: list[dict[str, str]] = []
+        # Like the matplotlib_animations option of Sphinx-Gallery and
+        # mkdocs-gallery, an animation a cell leaves in its namespace is saved
+        # as a GIF, and its figure is not saved again as a still image.
+        animations = [
+            value
+            for value in namespace.values()
+            if isinstance(value, Animation) and id(value) not in seen_animations
+        ]
+        seen_animations.update(id(animation) for animation in animations)
+        animated = {animation._fig for animation in animations}
         for matplotlib_number in plt.get_fignums():
+            if plt.figure(matplotlib_number) in animated:
+                continue
             figure_number += 1
             name = f"{tutorial.slug}-{figure_number:02d}.png"
             asset = output / name
@@ -194,6 +208,14 @@ def _execute_tutorial(tutorial: Tutorial, output: Path) -> dict[str, object]:
                 bbox_inches="tight",
                 facecolor="white",
                 metadata={"Software": "fatqat Markdown tutorial builder"},
+            )
+            figures.append({"name": name, "sha256": _sha256(asset)})
+        for animation in animations:
+            figure_number += 1
+            name = f"{tutorial.slug}-{figure_number:02d}.gif"
+            asset = output / name
+            animation.save(
+                asset, writer="pillow", dpi=96, savefig_kwargs={"facecolor": "white"}
             )
             figures.append({"name": name, "sha256": _sha256(asset)})
         plt.close("all")
@@ -241,7 +263,7 @@ def capture_all(tutorials: tuple[Tutorial, ...]) -> None:
                 for figure in cell["figures"]
             }
             ASSET_ROOT.mkdir(parents=True, exist_ok=True)
-            for stale in ASSET_ROOT.glob("*.png"):
+            for stale in (*ASSET_ROOT.glob("*.png"), *ASSET_ROOT.glob("*.gif")):
                 if stale.name not in expected:
                     stale.unlink()
             for name in sorted(expected):
@@ -285,7 +307,8 @@ def _load_results(tutorial: Tutorial) -> dict[int, dict[str, object]]:
             figure_count += 1
             name = figure.get("name") if isinstance(figure, dict) else None
             digest = figure.get("sha256") if isinstance(figure, dict) else None
-            if name != f"{tutorial.slug}-{figure_count:02d}.png" or not isinstance(
+            stem = f"{tutorial.slug}-{figure_count:02d}"
+            if name not in (f"{stem}.png", f"{stem}.gif") or not isinstance(
                 digest, str
             ):
                 raise ValueError(f"{result_path}: invalid figure {figure_count}")
@@ -483,16 +506,14 @@ def _render_index(tutorials: tuple[Tutorial, ...]) -> str:
         "---",
         f"title: {json.dumps(content['title'], ensure_ascii=False)}",
         f"description: {json.dumps(content['description'], ensure_ascii=False)}",
+        "hide:",
+        "  - toc",
         "---",
         "<!-- Generated from tutorial category folders; do not edit here. -->",
         "",
         f"# {content['title']}",
         "",
         content["introduction"],
-        "",
-        f'!!! tip "{content["tip_title"]}"',
-        "",
-        f"    {content['tip']}",
         "",
     ]
     discovered = {tutorial.category for tutorial in tutorials}
@@ -510,19 +531,42 @@ def _render_index(tutorials: tuple[Tutorial, ...]) -> str:
             category,
         ),
     )
+    lines.extend(
+        (
+            f"## {content['browse']}",
+            "",
+            '<div class="fatqat-case-topics" markdown>',
+            "",
+        )
+    )
+    for category in categories:
+        title, _ = _category_label(category)
+        lines.append(f"- [{title}](#{category})")
+    lines.extend(("", "</div>", ""))
     for category in categories:
         title, description = _category_label(category)
         lines.extend(
             (
-                f"## {title}",
+                f"## {title} {{#{category}}}",
                 "",
                 description,
                 "",
-                '<div class="grid cards" markdown>',
+                '<div class="grid cards fatqat-case-cards" markdown>',
                 "",
             )
         )
-        for tutorial in (item for item in tutorials if item.category == category):
+        members = [item for item in tutorials if item.category == category]
+        order = GALLERY["categories"].get(category, {}).get("order", [])
+        unknown = set(order) - {item.slug for item in members}
+        if len(order) != len(set(order)) or unknown:
+            raise ValueError(f"invalid case-study order for {category}: {order}")
+        members.sort(
+            key=lambda item: (
+                order.index(item.slug) if item.slug in order else len(order),
+                item.slug,
+            )
+        )
+        for tutorial in members:
             source = tutorial.source
             thumbnail = f"{tutorial.slug}-01.png"
             lines.extend(
@@ -530,7 +574,7 @@ def _render_index(tutorials: tuple[Tutorial, ...]) -> str:
                     f"-   [![{source.figure_alts[0]}](../assets/generated/tutorials/{thumbnail})"
                     f"{{ loading=lazy }}]({tutorial.slug}.md)",
                     "",
-                    f"    :{source.icon}:{{ .lg .middle }} **{source.title}**",
+                    f"    :{source.icon}:{{ .lg .middle }} **[{source.title}]({tutorial.slug}.md)**",
                     "",
                     "    ---",
                     "",

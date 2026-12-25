@@ -3,33 +3,42 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import lru_cache
+from math import prod
 
 import numpy as np
 
 from ....._backends.steps import ApplyMatrixStep
 
 
-def _contract_local(
-    m: np.ndarray, tensor: np.ndarray, axes: Sequence[int], total: int, k: int
-) -> np.ndarray:
-    """Contract a local ``[out, in]`` operator into ``axes`` of a tensor.
+@lru_cache(maxsize=256)
+def _axis_order(
+    ndim: int, axes: tuple[int, ...]
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Move the targets to the front in gate order, and restore them afterward."""
+    order = axes + tuple(i for i in range(ndim) if i not in axes)
+    return order, tuple(order.index(i) for i in range(ndim))
 
-    ``m`` has ``2k`` axes (k out, then k in); ``tensor`` has ``total`` axes. The
-    k input axes of ``m`` are contracted with ``axes`` and the resulting out axes
-    are permuted back into their positions. This is the single matrix-application
-    core both apply kernels share: the statevector kernel calls it once on the
-    n-axis state tensor, the density-matrix kernel twice (ket then bra) on the
-    2n-axis rho tensor.
-    """
-    out = np.tensordot(m, tensor, axes=(list(range(k, 2 * k)), list(axes)))
-    # Result axes: [out_0..out_{k-1}] + remaining tensor axes (original order).
-    remaining = [ax for ax in range(total) if ax not in axes]
-    perm = [0] * total
-    for j, ax in enumerate(axes):
-        perm[ax] = j
-    for idx, ax in enumerate(remaining):
-        perm[ax] = k + idx
-    return np.transpose(out, perm)
+
+def _contract_local(
+    matrix: np.ndarray, tensor: np.ndarray, axes: tuple[int, ...]
+) -> np.ndarray:
+    """Apply a local matrix to ordered axes, preserving the tensor layout."""
+    if len(axes) == 1:
+        axis = axes[0]
+        width = matrix.shape[1]
+        if axis == tensor.ndim - 1:
+            return (tensor.reshape(-1, width) @ matrix.T).reshape(tensor.shape)
+        # A wide block amortizes each batched multiply. For many narrow
+        # blocks, pack the target rows below and issue one matrix multiply.
+        tail = prod(tensor.shape[axis + 1 :])
+        if prod(tensor.shape[:axis]) <= tail:
+            blocks = tensor.reshape(-1, width, tail)
+            return (matrix @ blocks).reshape(tensor.shape)
+    order, restore = _axis_order(tensor.ndim, axes)
+    moved = tensor.transpose(order)
+    result = matrix @ moved.reshape(matrix.shape[1], -1)
+    return result.reshape(moved.shape).transpose(restore)
 
 
 def _apply_statevector(
@@ -37,16 +46,21 @@ def _apply_statevector(
     matrix: np.ndarray,
     targets: Sequence[int],
     dims: Sequence[int],
-    reversed_dims: tuple[int, ...],
 ) -> np.ndarray:
-    """Apply a local matrix using the caller's prepared subsystem dimensions."""
+    """Apply a local matrix to a flat, little-endian statevector."""
+    m = np.asarray(matrix, dtype=complex)
+    if len(targets) == 1:
+        # Group amplitudes by the digits above and below the target.
+        stride = prod(dims[: targets[0]])
+        width = m.shape[1]
+        if stride == 1:
+            return (state.reshape(-1, width) @ m.T).reshape(-1)
+        blocks = state.reshape(-1, width, stride)
+        return _contract_local(m, blocks, (1,)).reshape(-1)
     n = len(dims)
-    k = len(targets)
-    local_dims = tuple(dims[t] for t in targets)
-    psi = state.reshape(reversed_dims)
-    target_axes = [n - 1 - q for q in targets]
-    m = np.asarray(matrix, dtype=complex).reshape(local_dims + local_dims)
-    return _contract_local(m, psi, target_axes, n, k).reshape(-1)
+    psi = state.reshape(tuple(reversed(dims)))
+    target_axes = tuple(n - 1 - q for q in targets)
+    return _contract_local(m, psi, target_axes).reshape(-1)
 
 
 def _apply_density_matrix(
@@ -58,14 +72,12 @@ def _apply_density_matrix(
 ) -> np.ndarray:
     """Return the local sandwich M rho M-adjoint using prepared dimensions."""
     n = len(dims)
-    k = len(targets)
-    local_dims = tuple(dims[t] for t in targets)
     tensor = rho.reshape(reversed_dims * 2)
-    m = np.asarray(matrix, dtype=complex).reshape(local_dims + local_dims)
-    ket_axes = [n - 1 - q for q in targets]
-    bra_axes = [2 * n - 1 - q for q in targets]
-    tensor = _contract_local(m, tensor, ket_axes, 2 * n, k)
-    tensor = _contract_local(m.conj(), tensor, bra_axes, 2 * n, k)
+    m = np.asarray(matrix, dtype=complex)
+    ket_axes = tuple(n - 1 - q for q in targets)
+    bra_axes = tuple(2 * n - 1 - q for q in targets)
+    tensor = _contract_local(m, tensor, ket_axes)
+    tensor = _contract_local(m.conj(), tensor, bra_axes)
     return tensor.reshape(rho.shape)
 
 
@@ -78,13 +90,11 @@ def _apply_unitary(
 ) -> np.ndarray:
     """Apply a local matrix to every unitary column."""
     n = len(dims)
-    k = len(targets)
-    local_dims = tuple(dims[t] for t in targets)
     columns = state.shape[1]
     tensor = state.reshape(reversed_dims + (columns,))
-    m = np.asarray(matrix, dtype=complex).reshape(local_dims + local_dims)
-    target_axes = [n - 1 - q for q in targets]
-    return _contract_local(m, tensor, target_axes, n + 1, k).reshape(state.shape)
+    m = np.asarray(matrix, dtype=complex)
+    target_axes = tuple(n - 1 - q for q in targets)
+    return _contract_local(m, tensor, target_axes).reshape(state.shape)
 
 
 def _apply_superoperator(
@@ -96,16 +106,13 @@ def _apply_superoperator(
 ) -> np.ndarray:
     """Apply a local matrix sandwich to every superoperator column."""
     n = len(dims)
-    k = len(targets)
-    local_dims = tuple(dims[t] for t in targets)
     columns = rho.shape[1]
     tensor = rho.reshape(reversed_dims * 2 + (columns,))
-    m = np.asarray(matrix, dtype=complex).reshape(local_dims + local_dims)
-    total = 2 * n + 1
-    ket_axes = [n - 1 - q for q in targets]
-    bra_axes = [2 * n - 1 - q for q in targets]
-    tensor = _contract_local(m, tensor, ket_axes, total, k)
-    tensor = _contract_local(m.conj(), tensor, bra_axes, total, k)
+    m = np.asarray(matrix, dtype=complex)
+    ket_axes = tuple(n - 1 - q for q in targets)
+    bra_axes = tuple(2 * n - 1 - q for q in targets)
+    tensor = _contract_local(m, tensor, ket_axes)
+    tensor = _contract_local(m.conj(), tensor, bra_axes)
     return tensor.reshape(rho.shape)
 
 
@@ -120,9 +127,7 @@ def _apply_matrix_statevector(
     dims: Sequence[int],
 ) -> np.ndarray:
     """Apply one gate to a statevector from Python workflow operands."""
-    return _apply_statevector(
-        state, step.matrix, step.target_indices, dims, tuple(reversed(dims))
-    )
+    return _apply_statevector(state, step.matrix, step.target_indices, dims)
 
 
 def _apply_matrix_density_matrix(

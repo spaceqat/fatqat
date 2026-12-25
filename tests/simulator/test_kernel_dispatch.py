@@ -26,10 +26,7 @@ from fatqat.simulator._engine._execution_policy import _ExecutionPolicy
 numba = pytest.importorskip("numba")
 
 # pylint: disable=wrong-import-position  # these need the importorskip above
-from fatqat.simulator._engine.engines.numba_engine import (
-    _fuse_gate_channels,
-    NumbaSVEngine,
-)
+from fatqat.simulator._engine.engines.numba_engine import NumbaSVEngine
 from fatqat.simulator._engine.numerics.numba_kernels._apply import (
     _DENSE,
     _classify_matrix,
@@ -307,22 +304,14 @@ def test_superop_csr_skips_dense_and_round_trips_a_sparse_channel():
     assert np.array_equal(_reconstruct(csr, superop.shape[0]), superop)
 
 
-def test_fuse_gate_channels_merges_an_adjacent_same_target_pair():
-    # gate M then channel {K_i} on the same targets is the channel {K_i M}:
-    # one super-operator pass instead of two, kraus_ops multiplied through.
-    m = np.array([[0, 1], [1, 0]], dtype=complex)  # X
-    k0 = np.sqrt(0.9) * np.eye(2, dtype=complex)
-    k1 = np.sqrt(0.1) * np.array([[0, 1], [1, 0]], dtype=complex)
-    gate = ApplyMatrixStep(matrix=m, target_indices=(0,))
-    channel = ApplyChannelStep(kraus_ops=(k0, k1), target_indices=(0,))
-
-    fused = _fuse_gate_channels([gate, channel])
-
-    assert len(fused) == 1
-    assert isinstance(fused[0], ApplyChannelStep)
-    assert fused[0].target_indices == (0,)
-    assert np.allclose(fused[0].kraus_ops[0], k0 @ m)
-    assert np.allclose(fused[0].kraus_ops[1], k1 @ m)
+@pytest.mark.parametrize("dim", [4, 16])
+def test_superop_csr_keeps_half_full_with_empty_rows(dim):
+    matrix = np.zeros((dim, dim), dtype=complex)
+    matrix[::2] = np.arange(1, dim + 1) * 1j
+    view = matrix[::-1, ::-1]
+    assert np.array_equal(_reconstruct(_superop_csr(view), dim), view)
+    view[0, 0] = 1
+    assert _superop_csr(view) is None
 
 
 def test_choose_chunk_count_floor_scales_with_thread_count():
@@ -384,10 +373,12 @@ def _phases(rng, size):
     [
         ((2,) * 8, (3,), "dense"),  # shortest qubit run that takes the run walk
         ((2,) * 8, (6, 4), "dense"),  # unordered targets, inner target between
+        ((2,) * 10, (8, 3, 6), "dense"),  # eight-term dot across a split run
         ((2,) * 8, (3, 6), "diagonal"),  # bit-reversed offsets
         ((2,) * 8, (3, 6), "permutation"),  # also checked in address order
+        ((2,) * 10, (3, 6, 8), "cycles"),  # disjoint cycles and fixed points
         ((256, 64), (1,), "permutation"),  # wide gate: tiles narrower than runs
-        ((3, 3, 2, 3, 2), (2,), "dense"),  # mixed-radix run of 9
+        ((3, 3, 3, 2, 2), (2,), "dense"),  # qutrit dot over a mixed-radix run of 9
         ((2, 2, 2, 3, 3), (3, 4), "diagonal"),
     ],
 )
@@ -412,7 +403,12 @@ def test_contiguous_run_walk_matches_coset_walk(dims, targets, kind):
     local_dim = int(np.prod([dims[t] for t in targets]))
     state = rng.standard_normal(size) + 1j * rng.standard_normal(size)
     if kind == "diagonal":
-        matrix = np.diag(_phases(rng, local_dim))
+        phases = _phases(rng, local_dim)
+        phases[::2] = 1
+        phases[1] = np.exp(1e-12j)  # Only exact identity rows can be skipped.
+        matrix = np.diag(phases)
+    elif kind == "cycles":
+        matrix = np.eye(local_dim)[[0, 3, 5, 6, 4, 2, 7, 1]]
     elif kind == "permutation":
         matrix = np.eye(local_dim)[rng.permutation(local_dim)] * _phases(rng, local_dim)
     else:
@@ -429,13 +425,13 @@ def test_contiguous_run_walk_matches_coset_walk(dims, targets, kind):
     expected = state.copy()
     if kind == "diagonal":
         _apply_diagonal_range(expected, values, *layout, 0, num_cosets)
-    elif kind == "permutation":
+    elif kind in ("permutation", "cycles"):
         _apply_permutation_range(expected, columns, values, *layout, 0, num_cosets)
     else:
         _apply_dense_range(expected, matrix, *layout, 0, num_cosets)
 
     operand_sets = [(offsets, columns, values)]
-    if kind == "permutation":  # prepared permutations may arrive reordered
+    if kind in ("permutation", "cycles"):  # operands may arrive reordered
         order = np.argsort(offsets)
         operand_sets.append(_reorder_permutation(order, offsets, columns, values))
     for gate_offsets, gate_columns, gate_values in operand_sets:
@@ -450,14 +446,14 @@ def test_contiguous_run_walk_matches_coset_walk(dims, targets, kind):
 @pytest.mark.parametrize(
     ("method", "num_qubits"), [("statevector", 16), ("density_matrix", 8)]
 )
-def test_reordered_permutations_match_numpy_runtime(method, num_qubits):
-    # Large enough that permutations on bit-reversed targets are prepared
-    # with their rows in address order; the result must not change.
+def test_permutations_and_controlled_phase_match_numpy_runtime(method, num_qubits):
+    # CPhase leaves nonconsecutive rows of the superoperator unchanged.
     rng = np.random.default_rng(5)
     program = fq.Program(num_qubits)
     for q in range(num_qubits):
         program.add(ops.U(*rng.uniform(0, 2 * np.pi, 3)), q)
     program.add(ops.Swap, (4, 1))
+    program.add(ops.CPhase(0.37), (4, 1))
     program.add(ops.CX, (1, 4))
     program.add(ops.CCX, (0, 4, 1))
     options = {
@@ -515,21 +511,3 @@ def test_sweep_changing_gate_structure_matches_explicit_runs(permutation_first):
         for value in values
     ]
     assert [result.get_counts() for result in swept] == explicit
-
-
-def test_fuse_gate_channels_leaves_unfusable_pairs_untouched():
-    # Only exact-adjacent, identically-targeted, unconditional pairs merge; a
-    # differently-targeted or conditioned neighbor passes through by identity.
-    m = np.eye(2, dtype=complex)
-    kraus = (np.eye(2, dtype=complex),)
-    gate = ApplyMatrixStep(matrix=m, target_indices=(0,))
-    other_target = ApplyChannelStep(kraus_ops=kraus, target_indices=(1,))
-    conditioned = ApplyChannelStep(
-        kraus_ops=kraus, target_indices=(0,), condition=((0, 1),)
-    )
-    plan = [gate, other_target, gate, conditioned]
-
-    fused = _fuse_gate_channels(plan)
-
-    assert len(fused) == len(plan)
-    assert all(f is p for f, p in zip(fused, plan))

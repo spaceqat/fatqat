@@ -1,5 +1,9 @@
 # Performance and scaling
 
+As the number of qubits grows or you repeat a calculation for many parameter
+values, simulation time and memory use can rise quickly. A method that works
+well for a small example may become too costly for a larger study.
+
 Simulation cost depends on the state representation, requested results, and
 how you organize repeated runs. This guide covers these choices for
 [`Simulator`][fatqat.simulator.Simulator] and [`Estimator`][fatqat.Estimator].
@@ -21,7 +25,11 @@ For example, 20 qubits need about 16 MiB for a complex128 statevector alone.
 A density matrix of the same system needs about 16 TiB. Temporary arrays add
 to these storage costs. For noisy simulations, this makes statevector
 trajectories useful at sizes where a density matrix is too large; the
-tradeoff is sampling uncertainty.
+tradeoff is sampling uncertainty. Below 10 qubits the balance reverses: a
+density matrix is still small, and one density-matrix run with noise
+channels is usually faster than the many statevector trajectories needed for
+comparable precision. The atom-array simulator is an exception; see its
+[API reference](../api/simulators/atom-array.md).
 
 Choose results to match the question. Use counts for a measurement
 distribution, an Estimator for correlations or energies, and a final state
@@ -34,7 +42,7 @@ Specialized representations can save much more than runtime tuning. For
 linear optics, `LOSimulator` uses fixed-photon states by default: four photons
 in twelve modes require just 1,365 amplitudes. See
 [Simulate larger interferometers](linear-optics.md#simulate-larger-interferometers).
-For physical models, first [choose how much physics to model](execution-models.md);
+For physical models, first [choose a simulation or emulation approach](execution-models.md);
 extra physical levels and pulse integration change the cost of the problem.
 
 ## Compare NumPy and Numba on your workload
@@ -110,6 +118,14 @@ assert np.allclose(states["numpy"], states["numba"])
 
 Measure a representative circuit with the same method and result request.
 For startup latency, time the first call in a fresh Python process separately.
+
+## Try gate fusion
+
+For circuits with repeated rotations, try `execution_config={"fusion": True}`.
+Combining rotations on the same qubit can save passes over the state.
+Fusion is off by default because preparation can outweigh the savings.
+See the [Simulator API](../api/simulator.md#runtime-and-execution) for
+supported methods and ordering guarantees.
 
 ## Sweep parameters without rebuilding
 

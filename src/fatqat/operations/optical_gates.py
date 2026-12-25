@@ -42,7 +42,6 @@ class PhaseShifter(Operation):
     phi: float | Parameter
     name: ClassVar[str] = "PhaseShifter"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, phi=self.phi)
@@ -85,7 +84,6 @@ class BeamSplitter(Operation):
     phi: float | Parameter = 0.0
     name: ClassVar[str] = "BeamSplitter"
     num_subsystems: ClassVar[int] = 2
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, theta=self.theta, phi=self.phi)

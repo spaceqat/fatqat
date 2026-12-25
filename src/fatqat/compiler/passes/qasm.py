@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from ..._backends.view_normalization import _break_grouped_operations
 from ...logical_program import LogicalProgram
 from ...operations import Measurement
 from ...program import Program, _AppliedOperation
 from ...qasm import from_qasm
-from ...registers import RegisterRef, RegisterView, _view_members
+from ...registers import RegisterRef
 from ..core import CompileContext
 from ..dialects.logical_gate import (
     LogicalGate,
@@ -36,20 +37,19 @@ def _snapshot_program(program: Program) -> LogicalIR:
     clbits = _declared_refs(program.classical_registers)
 
     instructions: list[LogicalGate | LogicalMeasure] = []
-    for frontend_instruction in program._instructions:
+    for frontend_instruction in _break_grouped_operations(program._instructions):
         if type(frontend_instruction) is _AppliedOperation:
             if frontend_instruction.condition is not None:
                 raise UnsupportedFeatureError(
                     "classical condition is not supported by static logical IR v0.1"
                 )
-            for operands in _expanded_operands(frontend_instruction.targets):
-                instructions.append(
-                    LogicalGate(
-                        operation_id=f"logical.{len(instructions)}",
-                        operation=frontend_instruction.operation,
-                        operands=operands,
-                    )
+            instructions.append(
+                LogicalGate(
+                    operation_id=f"logical.{len(instructions)}",
+                    operation=frontend_instruction.operation,
+                    operands=frontend_instruction.targets,
                 )
+            )
             continue
 
         if type(frontend_instruction) is not Measurement:
@@ -68,15 +68,6 @@ def _snapshot_program(program: Program) -> LogicalIR:
             )
 
     return LogicalIR(qubits, clbits, tuple(instructions))
-
-
-def _expanded_operands(targets) -> tuple[tuple[RegisterRef, ...], ...]:
-    """Expand Program register views into scalar logical gate occurrences."""
-    values = tuple(targets)
-    if not any(isinstance(target, RegisterView) for target in values):
-        return (values,)
-    groups = tuple(_view_members(target) for target in values)
-    return tuple(zip(*groups, strict=True))
 
 
 def _declared_refs(registers) -> tuple[RegisterRef, ...]:

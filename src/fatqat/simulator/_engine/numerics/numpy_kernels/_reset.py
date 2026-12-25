@@ -95,12 +95,11 @@ def _reset_statevector(
     assert len(indices) >= 1, "reset_subsystems requires at least one index"
     outcome_index = int(rng.choice(len(state), p=_statevector_probabilities(state)))
     state = _project_statevector(state, outcome_index, indices, dims)
-    reversed_dims = tuple(reversed(dims))
     for index in indices:
         outcome = _digit(outcome_index, index, dims)
         if outcome != 0:
             inv = shift_matrix(dims[index], -outcome)
-            state = _apply_statevector(state, inv, (index,), dims, reversed_dims)
+            state = _apply_statevector(state, inv, (index,), dims)
     return state
 
 

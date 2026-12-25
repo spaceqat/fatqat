@@ -133,7 +133,7 @@ def test_execution_survives_layout_changes(density_matrix):
 
 
 @pytest.mark.parametrize("with_loss", [False, True])
-def test_numba_trajectory_execution_handles_supported_and_fallback_plans(with_loss):
+def test_numba_trajectory_execution_handles_reset_and_loss_plans(with_loss):
     from fatqat.simulator._engine.engines.numba_engine import NumbaSVEngine
 
     plan = (ResetStep((0,)),)
@@ -311,6 +311,27 @@ def test_fast_counts_preserve_unwritten_initial_digits(measure):
 
     assert result.outcome_keys.tolist() == [[0 if measure else 1, 2]]
     assert result.outcome_counts.tolist() == [4]
+
+
+def test_partial_counts_merge_overwritten_digits_in_classical_order():
+    # The last measurement replaces the low bit, leaving one qutrit and one
+    # qubit to report, with the initial digit between them.
+    state = np.zeros(12, dtype=complex)
+    state[[0, 1, 4, 5, 6, 7, 8, 9]] = 1 / np.sqrt(8)
+    result = _run(
+        NumpySVEngine(),
+        [MeasurementStep((0, 1), (2, 0)), MeasurementStep((2,), (2,))],
+        _RunContext(
+            request=_ResultRequest(counts=True, final_state=False),
+            system_dims=(2, 3, 2),
+            n_clbits=3,
+            shots=128,
+            seed=7,
+        ),
+        initial_state=EvolutionState(state, ClassicalState(clbits=[0, 7, 0])),
+    )
+    assert result.outcome_keys.tolist() == [[0, 7, 0], [0, 7, 1], [1, 7, 1], [2, 7, 0]]
+    assert result.outcome_counts.sum() == 128
 
 
 @pytest.mark.parametrize("digits", [[-1], [1.5], [True], [2**63]])

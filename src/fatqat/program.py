@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from itertools import combinations
+from collections.abc import Iterable
 from typing import Any, Mapping, TypeVar
 
+import numpy as np
+
+from ._broadcast import Broadcast, _element_operation
 from ._parameter_binding import (
     _normalize_parameter_mapping,
     _replace_parameterized_instructions,
 )
-from .operations import Measurement, Operation
+from ._serialization import _add_program_type, _from_json, _to_json
+from .operations import Barrier, Measurement, Operation
 from .parameters import Parameter, ParameterVector
 from .registers import (
     QuantumRegister,
     RegisterRef,
     RegisterView,
     ClassicalRegister,
-    _validate_view_pair,
+    _has_repeats,
+    _view_indices,
     _view_members,
 )
 
@@ -31,40 +36,52 @@ ConditionInput = (
 )
 RegisterT = TypeVar("RegisterT", QuantumRegister, ClassicalRegister)
 
-# A frontend target expression: either a resolved scalar reference, or (for
-# operations that opt into `Operation._accepts_views`) a structured
-# `RegisterView` selecting multiple members of one `QuantumRegister`.
-# See `_AppliedOperation.targets` and `Program.add`.
+# A frontend target expression: either a resolved scalar reference, or a
+# structured `RegisterView` selecting multiple members of one
+# `QuantumRegister`.
+# See `_AppliedOperationArray.targets` and `Program.add`.
 QuantumTarget = RegisterRef | RegisterView
 
 
 @dataclass(frozen=True)
 class OperationInstruction:
-    """Public read-only representation of an operation instruction"""
+    """A read-only operation record from `Program.instructions`.
 
-    operation: Operation
+    Attributes:
+        operation: The operation to apply, or the `fatqat.Broadcast` that
+            gives each element of the views its own operation.
+        targets: Targets in operand order. A `RegisterRef` selects one slot;
+            a `RegisterView` selects a group. An operation such as `Put`
+            that takes one view as its entire target collection is recorded
+            with the individual refs in selection order. Direct pulse
+            operations have no targets in this tuple.
+        condition: ``None`` for an unconditional operation, or a tuple of
+            ``(classical_ref, value)`` pairs. All pairs must match when the
+            operation is reached.
+    """
+
+    operation: Operation | Broadcast
     targets: tuple[RegisterRef | RegisterView, ...]
     condition: Condition = None
 
 
 @dataclass(frozen=True)
 class _AppliedOperation:
-    """Store one normalized operation instruction for internal lowering.
+    """Store one application of an operation to single targets.
 
     ``Program.add()`` is the supported construction boundary. It resolves
     targets, verifies register kind and ownership, normalizes the condition,
-    and supplies immutable containers. Grouped-view expansion is the only
-    other internal construction path and preserves those invariants.
+    and supplies immutable containers. `_AppliedOperationArray.elements` is
+    the only other internal construction path and preserves those invariants.
 
-    This record checks operation arity, duplicate scalar targets,
-    operation-specific scalar constraints, and grouped-view pairing. It trusts
-    its callers for target element types, register ownership, container shape,
-    and condition normalization. Grouped views are validated through their
-    scalar member tuples while the grouped instruction remains intact.
+    This record checks operation arity, duplicate targets, and
+    operation-specific target constraints. It trusts its callers for target
+    element types, register ownership, container shape, and condition
+    normalization.
     """
 
     operation: Operation
-    targets: tuple[QuantumTarget, ...]
+    targets: tuple[RegisterRef, ...]
     condition: Condition = None
 
     def __post_init__(self) -> None:
@@ -84,39 +101,118 @@ class _AppliedOperation:
                 f"{self.operation.name} expects {expected} target(s), "
                 f"got {len(self.targets)}"
             )
-
-        has_view = any(isinstance(t, RegisterView) for t in self.targets)
-        if has_view:
-            if not self.operation.accepts_views:
-                raise ValueError(
-                    f"{self.operation.name} does not accept a RegisterView target; "
-                    "only view-capable operations may be applied to a view"
-                )
-            views = tuple(t for t in self.targets if isinstance(t, RegisterView))
-            if len(views) != len(self.targets):
-                raise ValueError(
-                    f"{self.operation.name} mixes a scalar target with a view "
-                    "target; a grouped gate needs every operand scalar or "
-                    "every operand a view"
-                )
-            # View compatibility is independent of lowering, so validate every
-            # operand pair here for gates of any arity.
-            for first, second in combinations(views, 2):
-                _validate_view_pair(first, second, op_name=self.operation.name)
-            member_groups = tuple(_view_members(view) for view in views)
-            for targets in zip(*member_groups, strict=True):
-                _validate_targets(self.operation, targets)
-            return
-
-        seen: set[tuple[int, int]] = set()
-        for t in self.targets:
-            key = (id(t.register), t.index)
-            if key in seen:
-                raise ValueError(
-                    f"{self.operation.name}: target qubit {t!r} appears more than once"
-                )
-            seen.add(key)
+        _raise_for_repeated_target(self.operation, self.targets)
         _validate_targets(self.operation, self.targets)
+
+    def elements(self) -> tuple[_AppliedOperation, ...]:
+        """Return this application as its only element."""
+        return (self,)
+
+
+@dataclass(frozen=True)
+class _AppliedOperationArray:
+    """Store one operation applied to every element of register views.
+
+    ``operation`` is the operation of every element, or a `Broadcast` that
+    gives element ``i`` its own operation. Element ``i`` is one
+    `_AppliedOperation`: that operation on member ``i`` of each view, under
+    the same condition. ``Program.add()`` is the construction boundary, as
+    for `_AppliedOperation`.
+
+    This record checks what concerns the group without building every
+    element: the operation accepts views, the number of views fits the
+    operation, the views have equal length, no element appears twice across
+    the views, and a `Broadcast` has one entry per element. All elements of a
+    view are in the same register, so building the first element runs every
+    check of one application, including the operation's own construction and
+    target checks, for all of them.
+    """
+
+    operation: Operation | Broadcast
+    targets: tuple[RegisterView, ...]
+    condition: Condition = None
+
+    def __post_init__(self) -> None:
+        first = _element_operation(self.operation, 0)
+        name = first.name
+        if not all(isinstance(target, RegisterView) for target in self.targets):
+            raise ValueError(
+                f"{name} mixes a scalar target with a view target; a grouped "
+                "gate needs every operand scalar or every operand a view"
+            )
+        expected = first.num_subsystems
+        if expected is None and isinstance(self.operation, Broadcast):
+            raise ValueError(
+                f"{name} takes a variable number of targets; broadcast needs "
+                "an operation with a fixed number of targets"
+            )
+        if len(self.targets) != expected:
+            raise ValueError(
+                f"{name} expects {expected} target(s), got {len(self.targets)}"
+            )
+        indices = [_view_indices(view) for view in self.targets]
+        lengths = tuple(len(view_indices) for view_indices in indices)
+        if len(set(lengths)) != 1:
+            raise ValueError(
+                f"{name} uses views of unequal length {lengths}; views used "
+                "together must have the same length"
+            )
+        # Views of one register must not share an element.
+        registers = {id(view.register): view.register for view in self.targets}
+        for register in registers.values():
+            shared = [
+                view_indices
+                for view, view_indices in zip(self.targets, indices)
+                if view.register is register
+            ]
+            if len(shared) > 1 and _has_repeats(np.concatenate(shared), register.size):
+                members = (ref for target in self.targets for ref in target)
+                _raise_for_repeated_target(first, members)
+        if isinstance(self.operation, Broadcast) and len(self.operation) != lengths[0]:
+            raise ValueError(
+                f"broadcast of {name} has length {len(self.operation)} for "
+                f"views of length {lengths[0]}"
+            )
+        targets = tuple(
+            view.register[int(view_indices[0])]
+            for view, view_indices in zip(self.targets, indices)
+        )
+        _AppliedOperation(operation=first, targets=targets, condition=self.condition)
+        if isinstance(self.operation, Broadcast):
+            self.elements()
+
+    def __len__(self) -> int:
+        """Return the number of elements."""
+        return len(self.targets[0])
+
+    def elements(self) -> tuple[_AppliedOperation, ...]:
+        """Return one single application per element, in order."""
+        members = zip(*(_view_members(view) for view in self.targets))
+        return tuple(
+            _AppliedOperation(
+                operation=_element_operation(self.operation, index),
+                targets=targets,
+                condition=self.condition,
+            )
+            for index, targets in enumerate(members)
+        )
+
+
+_Instruction = _AppliedOperation | _AppliedOperationArray | Measurement
+
+
+def _raise_for_repeated_target(
+    operation: Operation, targets: Iterable[RegisterRef]
+) -> None:
+    """Raise for the first target that appears more than once."""
+    seen: set[tuple[int, int]] = set()
+    for target in targets:
+        key = (id(target.register), target.index)
+        if key in seen:
+            raise ValueError(
+                f"{operation.name}: target qubit {target!r} appears more than once"
+            )
+        seen.add(key)
 
 
 def _validate_targets(operation: Operation, targets: tuple[RegisterRef, ...]) -> None:
@@ -149,15 +245,14 @@ class Program:
             define or interpret its keys.
 
     Examples:
-        Build a two-qubit program, add gates, then measure both qubits:
+        Prepare a Bell state and measure both qubits:
 
         >>> import fatqat as fq
         >>> import fatqat.operations as ops
         >>> program = fq.Program(2, 2)
         >>> program.add(ops.H, 0)
-        >>> program.add(ops.CZ, (0, 1))
-        >>> program.measure(0, 0)
-        >>> program.measure(1, 1)
+        >>> program.add(ops.CX, (0, 1))
+        >>> program.measure_all()
     """
 
     def __init__(
@@ -170,6 +265,8 @@ class Program:
         metadata: Mapping[str, Any] | None = None,
     ) -> None:
         """Create a program from register counts or explicit register collections.
+
+        Explicit register objects are kept in the order supplied.
 
         Args:
             quantum_registers: Non-negative exact integer subsystem count, or
@@ -198,8 +295,8 @@ class Program:
         self.classical_registers: tuple[ClassicalRegister, ...] = tuple(
             self._coerce_registers(classical_registers, ClassicalRegister, "c")
         )
-        self._operations: list[_AppliedOperation | Measurement] = []
-        self._operations_view: tuple[_AppliedOperation | Measurement, ...] | None = ()
+        self._operations: list[_Instruction] = []
+        self._operations_view: tuple[_Instruction, ...] | None = ()
         # `is not None` (not truthiness): a falsy non-mapping like 0 or ""
         # must fail the dict copy below, exactly as Register.__post_init__
         # does, instead of silently becoming {}.
@@ -222,7 +319,7 @@ class Program:
         )
 
     @property
-    def _instructions(self) -> tuple[_AppliedOperation | Measurement, ...]:
+    def _instructions(self) -> tuple[_Instruction, ...]:
         """Return the cached instruction snapshot in insertion order.
 
         A previously returned tuple remains unchanged after later mutation.
@@ -249,7 +346,10 @@ class Program:
                 ``"text"`` for a returned terminal-diagram string, or another
                 renderer name supported by QuTiP-QIP.
             **kwargs: Renderer options forwarded to QuTiP-QIP. Matplotlib
-                also accepts ``ax`` to draw on an existing axis.
+                also accepts ``ax`` to draw on an existing axis. Pass
+                ``theme`` to use a QuTiP-QIP theme. Without an explicit
+                theme, colors follow a custom Matplotlib ``axes.prop_cycle``
+                if set, or use the FatQat palette.
 
         Returns:
             A matplotlib ``Figure`` for ``"matplotlib"``, a string for
@@ -257,6 +357,8 @@ class Program:
 
         Raises:
             ImportError: If QuTiP-QIP is unavailable.
+            TypeError: If ``view`` is passed. Use
+                ``program.interaction_frequency().draw()`` for an interaction graph.
             UnsupportedOperationError: If the program contains a
                 ``PulseOperation``.
         """
@@ -272,11 +374,12 @@ class Program:
         return _draw_program(self, renderer, **kwargs)
 
     def dag(self):
-        """Return the hardware-independent logical instruction DAG.
+        """Return a dependency graph with one node per source instruction.
 
-        The returned graph contains logical operations, measurements,
-        conditions, and barriers. Backend directives such as ``Put``,
-        ``Pair``, and ``Unpair`` are intentionally excluded.
+        Instructions that share a quantum target appear in source order,
+        including ``Put``, ``Pair``, ``Unpair``, and barriers. A condition
+        reads the classical value before a later measurement can overwrite it.
+        Direct pulse blocks keep their position relative to every other instruction.
         """
         from ._program_graph import _build_instruction_dag
 
@@ -285,9 +388,11 @@ class Program:
     def interaction_frequency(self):
         """Return the logical-qubit interaction frequency graph.
 
-        The returned graph is an undirected weighted summary of source-level
-        two-qubit interactions. Call ``program.interaction_frequency().draw()``
-        to render it.
+        Each undirected edge counts the two-target operations on that pair in
+        the program, including conditional operations. A gate applied to
+        two views contributes once per paired slot. Device directives such as
+        ``Put``, ``Pair``, and ``Unpair`` and direct pulse controls are excluded.
+        Call ``program.interaction_frequency().draw()`` to render the graph.
         """
         from ._program_graph import _build_interaction_frequency_graph
 
@@ -377,10 +482,15 @@ class Program:
         in addition to everything ``_resolve_quantum_ref`` accepts.
 
         This is deliberately a separate path from ``_resolve_quantum_ref``:
-        that helper is also used by ``measure``/``measure_all``,
-        which must keep rejecting views (see spec section 5.1).
+        that helper also resolves the members of a view in ``measure``, where
+        a view stands for its members rather than for a group.
         """
         if isinstance(operand, RegisterView):
+            if not isinstance(operand.register, QuantumRegister):
+                raise TypeError(
+                    "a view of a classical register is accepted only as the "
+                    "outputs of Program.measure"
+                )
             if not any(operand.register is r for r in self.quantum_registers):
                 raise ValueError(
                     "view's register does not belong to this program's quantum registers"
@@ -395,7 +505,7 @@ class Program:
 
     def add(
         self,
-        op: Operation,
+        op: Operation | Broadcast,
         targets: (
             int
             | RegisterRef
@@ -407,32 +517,39 @@ class Program:
     ) -> None:
         """Append one operation to the program.
 
-        Target and condition structure is checked immediately; backend support
-        is checked when the program runs. For a
-        `fatqat.operations.PulseOperation`, omit ``targets``: its
-        `fatqat.emulator.PulseControl` channels address physical resources
-        directly, and the pulse emulator validates those addresses when the
-        program runs.
+        FatQat validates targets and conditions when you add the operation.
+        The backend checks support when you run the program.
 
         Args:
             op: `fatqat.operations.Operation` instance to append. Fixed gates
                 are ready-to-use values such as ``ops.X``;
                 parametric gates should be instantiated, such as
-                ``ops.RX(0.2)``.
-            targets: One target expression, or a tuple or list in
-                operation-operand order. A bare target must be a built-in ``int`` and is accepted
-                only when the program has exactly one quantum register. An
-                explicit `RegisterRef` must come from one of this program's
-                quantum registers. Every built-in unitary gate also accepts
-                one compatible `RegisterView` per operand. Unary gates act on
-                each selected member; multi-target gates zip views of the same
-                selection kind and length. Views over one register must not
-                overlap, and a grouped application cannot mix scalar and view
-                operands. A view-capable variable-arity operation accepts one
-                view as its complete target collection and expands it eagerly
-                into scalar members. Omit this argument when adding a
-                ``PulseOperation``; each control's channel identifies the
-                physical resource or resources it drives.
+                ``ops.RX(0.2)``. A `fatqat.Broadcast` from `fatqat.broadcast`
+                gives each element of register views its own values; it needs
+                views of an operation with a fixed number of targets, with one
+                entry per position of the views.
+            targets: A single operand, or a tuple or list in operand order.
+
+                - ``int``: Zero-based index into the program's only quantum
+                  register. Use a built-in integer.
+                - `RegisterRef`: A slot from one of the program's quantum
+                  registers. Use this form when there are multiple registers.
+                - `RegisterView`: One view per operand. A single-target
+                  operation acts on each selected slot. A multi-target
+                  operation acts on the slots at each position of its views
+                  together. Its views must have the same length, no slot may
+                  appear more than once across them, and views cannot be
+                  mixed with scalar operands in one operation. A
+                  variable-arity operation, such as ``Reset``, takes one
+                  view as its complete target collection.
+
+                ``Barrier`` without targets covers every slot of every
+                quantum register.
+
+                For a `fatqat.operations.PulseOperation`, omit ``targets``.
+                Each `fatqat.emulator.PulseControl` channel specifies the
+                physical resources to drive. The emulator validates those
+                addresses when the program runs.
             condition: ``None`` (default) for an unconditional operation,
                 one ``(classical_slot, literal)`` pair, or a non-empty tuple or
                 list of such pairs. Every pair is required (logical AND). A
@@ -440,25 +557,54 @@ class Program:
                 classical register exists, or an explicit classical
                 ``RegisterRef`` from the program. A literal must be a Python
                 ``int`` in ``[0, slot_dimension)``; booleans are also accepted.
+                Each condition reads the slot when the operation is reached.
+                The simulators start classical slots at zero by default;
+                measurements can update their values.
 
         Returns:
             ``None``.
 
         Raises:
-            TypeError: If ``op`` is not an ``Operation``, if a target or
+            TypeError: If ``op`` is not an ``Operation`` or a `Broadcast`, if a
+                target or
                 condition has an unsupported type or register kind, if an
                 integer operand is ambiguous, or if a condition literal is not
                 an integer.
             ValueError: If target arity is wrong, a target is repeated, a ref
-                or view does not come from the program, ``op`` does not accept a
-                ``RegisterView`` target, grouped views are incompatible, an
-                operation-specific target constraint fails, a condition is
-                empty or a term does not contain exactly two items, or a
-                condition literal is out of range.
+                or view does not come from the program, views used together
+                differ in length or share a slot, a
+                `Broadcast` is not applied to views of a fixed-arity operation
+                or its length differs from theirs, an operation-specific
+                target constraint fails, a condition is empty or a term does
+                not contain exactly two items, or a condition literal is out
+                of range.
             IndexError: If an integer operand is outside the relevant register.
 
+        Examples:
+            Apply a rotation to a slot in a specific register:
+
+            >>> import fatqat as fq
+            >>> import fatqat.operations as ops
+            >>> data = fq.QuantumRegister(2, name="data")
+            >>> ancilla = fq.QuantumRegister(1, name="ancilla")
+            >>> program = fq.Program([data, ancilla])
+            >>> program.add(ops.RX(0.2), data[1])
+
+            Apply one CX per column, with the top row as controls:
+
+            >>> grid = fq.GridRegister(2, 3, name="grid")
+            >>> program = fq.Program([grid])
+            >>> program.add(ops.CX, (grid.row(0), grid.row(1)))
+
+            Measure qubit 0 into classical slot 0, then apply X to qubit 1
+            only if the measurement returns 1:
+
+            >>> program = fq.Program(2, 1)
+            >>> program.add(ops.H, 0)
+            >>> program.measure(0, 0)
+            >>> program.add(ops.X, 1, condition=(0, 1))
         """
-        if not isinstance(op, Operation):
+        if not isinstance(op, (Operation, Broadcast)):
             # Measurement lives in the operations namespace but is not an
             # Operation; the generic parametric-gate hint would mislead here.
             if op is Measurement or isinstance(op, Measurement):
@@ -476,17 +622,31 @@ class Program:
         else:
             operands = (targets,)
         target_refs = tuple(self._resolve_quantum_target(o) for o in operands)
+        if isinstance(op, type(Barrier)) and not operands:
+            target_refs = tuple(
+                ref
+                for register in self.quantum_registers
+                for ref in _view_members(register.all())
+            )
         views = tuple(t for t in target_refs if isinstance(t, RegisterView))
-        if op.num_subsystems is None and op.accepts_views and views:
+        if isinstance(op, Broadcast):
+            if not views:
+                raise ValueError(
+                    f"broadcast of {op.operation_type.name} gives values per "
+                    "element of register views; give single targets one value"
+                )
+        elif op.num_subsystems is None and views:
             if len(target_refs) != 1:
                 raise ValueError(
                     f"{op.name} accepts a RegisterView only as its sole target "
                     "expression"
                 )
-            target_refs = _view_members(views[0])
+            target_refs, views = _view_members(views[0]), ()
         normalized = self._normalize_condition(condition)
+        # Any view makes an operation on views; that record rejects a mixture.
+        record = _AppliedOperationArray if views else _AppliedOperation
         self._operations.append(
-            _AppliedOperation(operation=op, targets=target_refs, condition=normalized)
+            record(operation=op, targets=target_refs, condition=normalized)
         )
         self._operations_view = None
 
@@ -534,54 +694,48 @@ class Program:
 
     def measure(
         self,
-        targets: int | RegisterRef | tuple[int | RegisterRef, ...],
-        outputs: int | RegisterRef | tuple[int | RegisterRef, ...],
+        targets: int | RegisterRef | RegisterView | tuple[int | RegisterRef, ...],
+        outputs: int | RegisterRef | RegisterView | tuple[int | RegisterRef, ...],
     ) -> None:
         """Append a computational-basis measurement in place.
 
         Targets and outputs are paired positionally, and each pair must have
         the same register dimension. Repeated operands are accepted and
         processed in pair order, so a repeated output keeps the later value.
-        Measurement does not accept `RegisterView` objects.
 
         Args:
             targets: Quantum operand(s) to measure, as a built-in ``int``,
-                explicit `RegisterRef`, or non-empty tuple or list of those
-                operands.
-                Bare integers require exactly one quantum register.
-            outputs: Classical operand(s) to write, in the same forms, with a
-                non-empty tuple matching ``targets`` in count. Bare integers
-                require exactly one classical register.
+                explicit `RegisterRef`, non-empty tuple or list of those
+                operands, or a `RegisterView`, which stands for its members
+                in order. Bare integers require exactly one quantum register.
+            outputs: Classical operand(s) to write, in the same forms, with
+                as many operands as ``targets``. Bare integers require exactly
+                one classical register.
 
         Returns:
             ``None``.
 
         Raises:
-            TypeError: If operands have the wrong register kind or integer
-                operands are ambiguous, or if a view or unsupported container
-                is passed.
+            TypeError: If operands have the wrong register kind, integer
+                operands are ambiguous, a tuple or list contains a view, or an
+                unsupported container is passed.
             ValueError: If ``targets``/``outputs`` have mismatched or zero
                 length, an explicit ref does not come from the program, or a
                 quantum/classical pair has different dimensions.
             IndexError: If an integer operand is outside the relevant register.
 
         Examples:
-            Add a grouped terminal measurement:
+            Measure two qubits into two classical slots:
 
             >>> import fatqat as fq
-            >>> import fatqat.operations as ops
             >>> program = fq.Program(2, 2)
-            >>> program.add(ops.H, 0)
-            >>> program.add(ops.CZ, (0, 1))
             >>> program.measure((0, 1), (0, 1))
         """
-        # Lists are accepted alongside tuples, matching `Program.add`.
-        q_operands = (
-            tuple(targets) if isinstance(targets, (tuple, list)) else (targets,)
-        )
-        c_operands = (
-            tuple(outputs) if isinstance(outputs, (tuple, list)) else (outputs,)
-        )
+        # Lists are accepted alongside tuples, matching `Program.add`; a view
+        # stands for its members in order.
+        sequences = (tuple, list, RegisterView)
+        q_operands = tuple(targets) if isinstance(targets, sequences) else (targets,)
+        c_operands = tuple(outputs) if isinstance(outputs, sequences) else (outputs,)
         target_refs = tuple(self._resolve_quantum_ref(q) for q in q_operands)
         output_refs = tuple(self._resolve_classical_ref(c) for c in c_operands)
         # Length, non-empty, and per-pair dim invariants are enforced once in
@@ -594,6 +748,7 @@ class Program:
         outputs: (
             int
             | RegisterRef
+            | RegisterView
             | tuple[int | RegisterRef, ...]
             | list[int | RegisterRef]
             | None
@@ -609,7 +764,8 @@ class Program:
             outputs: Optional classical output position(s). If None, use the
                 first N classical slots in declaration order. Explicit outputs
                 follow measure() operand rules: bare integers require exactly
-                one classical register; otherwise use explicit RegisterRef objects.
+                one classical register; otherwise use explicit RegisterRef
+                objects or a view of a classical register.
 
         Returns:
             ``None``.
@@ -650,10 +806,7 @@ class Program:
 
     def _copy_with_operations(
         self,
-        operations: (
-            tuple[_AppliedOperation | Measurement, ...]
-            | list[_AppliedOperation | Measurement]
-        ),
+        operations: tuple[_Instruction, ...] | list[_Instruction],
     ) -> "Program":
         """Copy program structure and metadata around trusted instructions.
 
@@ -673,6 +826,95 @@ class Program:
         """Create an uninitialized instance for the trusted copy path."""
         return Program.__new__(Program)
 
+    def to_json(self, *, indent: int | None = None) -> str:
+        """Save this program as JSON text.
+
+        The text keeps registers, operations, conditions, measurements,
+        unbound parameters, and metadata. Read it back with
+        `Program.from_json`. Custom operations need no setup: they are saved
+        by module and class name, so the class must be a dataclass defined at
+        module level. The format is experimental and may change between
+        releases.
+
+        Args:
+            indent: Indentation for the JSON text. The default ``None`` writes
+                compact text.
+
+        Returns:
+            The JSON text.
+
+        Raises:
+            TypeError: If a value in the program cannot be saved, such as an
+                object that is not a dataclass or a class defined inside a
+                function, or if the program is a `Program` subclass other than
+                `LogicalProgram`. The message says where the value is.
+
+        Examples:
+            >>> import fatqat as fq
+            >>> import fatqat.operations as ops
+            >>> program = fq.Program(2, 2)
+            >>> program.add(ops.H, 0)
+            >>> program.add(ops.CX, (0, 1))
+            >>> program.measure_all()
+            >>> loaded = fq.Program.from_json(program.to_json())
+            >>> len(loaded.instructions)
+            3
+        """
+        return _to_json(self, indent)
+
+    @classmethod
+    def from_json(
+        cls,
+        text: str | bytes,
+        *,
+        parameters: Iterable[Parameter | ParameterVector] = (),
+    ) -> "Program":
+        """Load a program from text written by `Program.to_json`.
+
+        The loaded program goes through the same checks as one built in
+        Python. Loading imports the modules that define custom operations, so
+        their packages must be installed, and you should only load text from
+        sources you trust. A field added to a custom operation after the text
+        was written takes its default value.
+
+        Parameters that were the same object when saved are the same object
+        after loading. They are new `Parameter` objects unless you supply your
+        own through ``parameters``.
+
+        Args:
+            text: JSON text produced by `Program.to_json`.
+            parameters: `Parameter` and `ParameterVector` objects to reuse,
+                matched by name. An element of a vector matches by its name,
+                such as ``"angles[0]"``. The default supplies none.
+
+        Returns:
+            A new program of the saved type: a `LogicalProgram` if one was
+            saved, otherwise a `Program`.
+
+        Raises:
+            TypeError: If ``parameters`` contains something other than a
+                `Parameter` or `ParameterVector`.
+            ValueError: If the text is not a FatQat program this release can
+                read, a custom operation cannot be imported or no longer
+                matches its saved fields, a supplied parameter name is
+                ambiguous, ``LogicalProgram.from_json`` is given a plain
+                `Program`, or the loaded program fails validation. The message
+                says where the problem is.
+
+        Examples:
+            Bind a loaded program with the parameter that built it:
+
+            >>> import fatqat as fq
+            >>> import fatqat.operations as ops
+            >>> theta = fq.Parameter("theta")
+            >>> program = fq.Program(1)
+            >>> program.add(ops.RX(theta), 0)
+            >>> loaded = fq.Program.from_json(program.to_json(), parameters=[theta])
+            >>> loaded.assign_parameters({theta: 0.5}).instructions[0].operation
+            RX(theta=0.5)
+        """
+        return _from_json(text, cls, parameters)
+
     def assign_parameters(
         self,
         values: Mapping[Parameter | ParameterVector, object],
@@ -682,8 +924,9 @@ class Program:
         Matching uses object identity rather than names. Binding may be partial
         or empty and never mutates the template. Parameters left unbound remain
         symbolic and are rejected by numeric execution or export. Parameters
-        nested inside another container are not binding targets. Replacement
-        values still undergo the operation's normal validation.
+        nested inside another container are not binding targets, except the
+        values of a `fatqat.Broadcast`. Replacement values still undergo the
+        operation's normal validation.
 
         Args:
             values: Mapping with these accepted key/value forms:
@@ -743,3 +986,6 @@ class Program:
         """
         operations = _replace_parameterized_instructions(self._instructions, values)
         return self._copy_with_operations(operations)
+
+
+_add_program_type(Program)

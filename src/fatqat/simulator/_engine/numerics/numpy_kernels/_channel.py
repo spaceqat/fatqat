@@ -9,12 +9,45 @@ import numpy as np
 
 from ....._backends.steps import ApplyChannelStep, ResolvedStep
 from .....noise.base import _sampled_unitary_branches
-from ._apply import _apply_statevector, _apply_density_matrix, _apply_superoperator
+from ._apply import (
+    _axis_order,
+    _contract_local,
+    _apply_statevector,
+    _apply_density_matrix,
+    _apply_superoperator,
+)
 
-# What `_sampled_unitary_branches` resolves a channel step to: branch
-# probabilities, unit-norm operators, identity flags - or None for a channel
-# that must be weighed against the state.
+# Cumulative probabilities, unit-norm operators, and identity flags.
 _Branches = tuple[np.ndarray, tuple[np.ndarray, ...], tuple[bool, ...]] | None
+
+
+def _branch_cdf(weights: np.ndarray) -> np.ndarray:
+    """Prepare the same cumulative probabilities as a normalized weighted choice."""
+    cdf = weights / weights.sum()
+    cdf.cumsum(out=cdf)
+    if cdf[-1] > 0.0:
+        cdf /= cdf[-1]
+    return cdf
+
+
+def _draw_branch(cdf: np.ndarray, rng: np.random.Generator) -> int:
+    """Choose the first branch whose cumulative probability exceeds the draw."""
+    if cdf[-1] != 1.0:
+        # Nonnegative norms with an invalid total normalize to zeros or NaNs.
+        # Let NumPy report the same error before consuming a random number.
+        return int(rng.choice(len(cdf), p=cdf))
+    return int(cdf.searchsorted(rng.random(), side="right"))
+
+
+def _draw_kraus_branch(norms: list[float], rng: np.random.Generator) -> int:
+    """A two-operator channel needs only one interval boundary."""
+    if len(norms) == 2:
+        total = norms[0] + norms[1]
+        if 0.0 < total < np.inf:
+            first, second = norms[0] / total, norms[1] / total
+            # Match weighted choice's final normalization of its cumulative sum.
+            return int(rng.random() >= first / (first + second))
+    return _draw_branch(_branch_cdf(np.asarray(norms)), rng)
 
 
 class _ChannelRouteCache:
@@ -43,6 +76,9 @@ class _ChannelRouteCache:
         if cached is not None and cached[0] is step:
             return cached[1]
         branches = _sampled_unitary_branches(step.kraus_ops)
+        if branches is not None:
+            weights, unitaries, identities = branches
+            branches = _branch_cdf(weights), unitaries, identities
         self._entries[id(step)] = (step, branches)
         return branches
 
@@ -52,19 +88,19 @@ def _apply_kraus_jump(
     kraus_ops: tuple[np.ndarray, ...],
     targets: Sequence[int],
     rng: np.random.Generator,
-    apply_local: Callable[[np.ndarray, np.ndarray, Sequence[int]], np.ndarray],
+    dims: Sequence[int],
 ) -> np.ndarray:
-    """Sample and normalize one Kraus branch, consuming one RNG draw.
-
-    Each branch starts from a copy so an in-place local application cannot
-    corrupt the source used by the remaining branches.
-    """
-    branches = [apply_local(source.copy(), kraus, targets) for kraus in kraus_ops]
-    norms = np.array([np.real(np.vdot(b, b)) for b in branches])
-    # CPTP guarantees the norms sum to <psi|psi> = 1; renormalize anyway so
-    # rng.choice never rejects the distribution over float round-off.
-    chosen = int(rng.choice(len(branches), p=norms / norms.sum()))
-    return branches[chosen] / np.sqrt(norms[chosen])
+    """Apply every branch to the same target-first view, then sample one."""
+    axes = tuple(len(dims) - 1 - q for q in targets)
+    order, restore = _axis_order(len(dims), axes)
+    moved = source.reshape(tuple(reversed(dims))).transpose(order)
+    columns = moved.reshape(kraus_ops[0].shape[1], -1)
+    branches = [np.asarray(kraus, dtype=complex) @ columns for kraus in kraus_ops]
+    norms = [np.vdot(b, b).real for b in branches]
+    chosen = _draw_kraus_branch(norms, rng)
+    branch = branches[chosen]
+    branch /= np.sqrt(norms[chosen])
+    return branch.reshape(moved.shape).transpose(restore).reshape(source.shape)
 
 
 def _apply_kraus_sum(
@@ -90,8 +126,8 @@ def _sample_unitary(
     Returned operators are already unit-norm; identity branches need no
     state access, application, or defensive copy.
     """
-    probabilities, unitaries, identities = branches
-    chosen = int(rng.choice(len(probabilities), p=probabilities / probabilities.sum()))
+    cdf, unitaries, identities = branches
+    chosen = _draw_branch(cdf, rng)
     if identities[chosen]:
         return None
     return unitaries[chosen]
@@ -110,19 +146,16 @@ def _apply_channel_statevector(
 ) -> np.ndarray:
     """Sample one branch, using fixed probabilities for scaled unitaries.
 
-    Both routes consume one draw. General Kraus branches start from independent
-    state copies so in-place numerical implementations cannot corrupt the source.
+    Both routes consume one draw. General Kraus branches share the source
+    amplitudes and each matrix product allocates its own result.
     """
-    apply_matrix = partial(
-        _apply_statevector, dims=dims, reversed_dims=tuple(reversed(dims))
-    )
     branches = routes.resolve(step)
     if branches is None:
-        return _apply_kraus_jump(
-            state, step.kraus_ops, step.target_indices, rng, apply_matrix
-        )
+        return _apply_kraus_jump(state, step.kraus_ops, step.target_indices, rng, dims)
     matrix = _sample_unitary(branches, rng)
-    return state if matrix is None else apply_matrix(state, matrix, step.target_indices)
+    if matrix is None:
+        return state
+    return _apply_statevector(state, matrix, step.target_indices, dims)
 
 
 def _apply_channel_density_matrix(
@@ -132,6 +165,17 @@ def _apply_channel_density_matrix(
     rng: np.random.Generator,
 ) -> np.ndarray:
     """Apply the exact Kraus sum without consuming randomness."""
+    # A qubit channel fits in a 4x4 matrix on the target's ket and bra axes.
+    # Its (a,c),(b,d) entry sums K[a,b] * conj(K[c,d]) over Kraus operators.
+    if step.kraus_ops[0].shape == (2, 2):
+        operators = np.asarray(step.kraus_ops, dtype=complex)
+        channel = np.einsum("kab,kcd->acbd", operators, operators.conj()).reshape(4, 4)
+        shape = tuple(reversed(dims)) * 2
+        axes = tuple(len(dims) - 1 - q for q in step.target_indices)
+        bra = tuple(q + len(dims) for q in axes)
+        return _contract_local(channel, state.reshape(shape), axes + bra).reshape(
+            state.shape
+        )
     apply_matrix = partial(
         _apply_density_matrix, dims=dims, reversed_dims=tuple(reversed(dims))
     )

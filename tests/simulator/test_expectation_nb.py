@@ -15,6 +15,7 @@ import pytest
 import fatqat as fq
 import fatqat.operations as ops
 from fatqat.observable import NumberOperator, Observable, Projector
+from fatqat.simulator._engine.numerics._observable_terms import _term_masks
 from fatqat.simulator._engine.numerics.numba_kernels import _expectation as nbk
 from fatqat.simulator._engine.numerics.numpy_kernels import _expectation as npk
 
@@ -49,7 +50,7 @@ def _statevector(num_qubits):
 def _masks(letters, qubits, num_qubits):
     observable = Observable.from_sparse([(letters, qubits, 1.0)])
     strides = _msb_strides((2,) * num_qubits)
-    return npk._term_masks(observable.terms[0][1], strides)
+    return _term_masks(observable.terms[0][1], strides)
 
 
 @pytest.mark.parametrize("num_qubits", [4, 8, 12, 16])

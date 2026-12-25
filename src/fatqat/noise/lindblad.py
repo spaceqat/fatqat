@@ -8,7 +8,7 @@ from typing import Callable
 import numpy as np
 
 from ..errors import BackendValidationError, UnsupportedOperationError
-from ..implementation.matrices import clock_matrix, shift_matrix
+from ..implementation.matrices import _scaled_nonidentity_weyls
 from ..implementation.base_map import _BaseImplementationMap
 from .base import Channel
 from .catalog import AmplitudeDamping, Depolarizing, PhaseDamping
@@ -136,16 +136,7 @@ def depolarizing_lindblad_rule(
             "Depolarizing requires authored rate mode on a pulse backend"
         )
     scale = sqrt(channel.rate) / physical_dimension
-    return tuple(
-        scale
-        * (
-            shift_matrix(physical_dimension, shift)
-            @ clock_matrix(physical_dimension, phase)
-        )
-        for shift in range(physical_dimension)
-        for phase in range(physical_dimension)
-        if (shift, phase) != (0, 0)
-    )
+    return tuple(_scaled_nonidentity_weyls(physical_dimension, scale))
 
 
 def thermal_relaxation_lindblad_rule(
