@@ -24,7 +24,7 @@ from ..estimator._planning import (
     _validate_observable_targets,
 )
 from .._parameter_binding import (
-    _discover_parameters,
+    _has_parameters,
     _normalize_parameter_batch,
     _raise_for_unbound_parameters,
 )
@@ -462,7 +462,7 @@ class Simulator:
         elif any(
             not isinstance(step, Measurement)
             and isinstance(_element_operation(step.operation, 0), CustomOperation)
-            and _discover_parameters((step,))
+            and _has_parameters(step.operation)
             for step in operations
         ):
             raise UnsupportedOperationError(

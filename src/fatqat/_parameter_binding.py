@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields, is_dataclass, replace
+from functools import lru_cache
 from numbers import Real
 from typing import Any, Callable, TypeVar
 
@@ -15,6 +16,21 @@ from .errors import BackendValidationError
 from .parameters import Parameter, ParameterVector
 
 ValueT = TypeVar("ValueT")
+
+
+def _field_names(operation_type: type) -> tuple[str, ...]:
+    if not is_dataclass(operation_type):
+        return ()
+    return tuple(field.name for field in fields(operation_type))
+
+
+_cached_field_names = lru_cache(_field_names)
+
+
+def _operation_field_names(operation: object) -> tuple[str, ...]:
+    """Cache field names, never values. Custom metaclasses may not be hashable."""
+    cls = type(operation)
+    return _cached_field_names(cls) if type(cls) is type else _field_names(cls)
 
 
 def _direct_values(operation: object) -> Iterator[object]:
@@ -28,9 +44,17 @@ def _direct_values(operation: object) -> Iterator[object]:
         for values in operation._per_element.values():
             if _holds_objects(values):
                 yield from values
-    elif operation is not None and is_dataclass(operation):
-        for field_info in fields(operation):
-            yield getattr(operation, field_info.name)
+    elif operation is not None:
+        for name in _operation_field_names(operation):
+            yield getattr(operation, name)
+
+
+def _has_parameters(operation: object) -> bool:
+    """Stop at the first parameter when lowering a single operation."""
+    for value in _direct_values(operation):
+        if isinstance(value, Parameter):
+            return True
+    return False
 
 
 def _discover_parameters(instructions: Sequence[Any]) -> tuple[Parameter, ...]:
@@ -338,9 +362,9 @@ def _bind_operation(operation: Any, values: Mapping[Parameter, object]) -> Any:
     return replace(
         operation,
         **{
-            field_info.name: values[value]
-            for field_info in fields(operation)
-            if isinstance((value := getattr(operation, field_info.name)), Parameter)
+            name: values[value]
+            for name in _operation_field_names(operation)
+            if isinstance((value := getattr(operation, name)), Parameter)
             and value in values
         },
     )
