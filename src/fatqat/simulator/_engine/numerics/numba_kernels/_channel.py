@@ -202,7 +202,7 @@ def _apply_channel_step(
     Pauli-sampled operators arrive pre-scaled, and a jump branch is divided by
     the ``sqrt(p_chosen)`` the weighing already computed - both on the ``d x d``
     operator, so nothing passes over the state to renormalize. The round-off
-    that leaves in the norm is absorbed by `_sv_probabilities_kernel` and
+    that leaves in the norm is absorbed by `_sv_cdf` and
     `_project_statevector_strided`.
 
     Both consume exactly one uniform ``u``, so which weighing a channel takes

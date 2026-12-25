@@ -15,7 +15,7 @@ from fatqat._backends import steps
 from fatqat._backends.steps import ApplyMatrixStep, ApplyParametricMatrixStep
 from fatqat._backends.steps import BuiltinKernelKey as Key
 from fatqat.errors import BackendValidationError
-from fatqat.noise import Depolarizing, NoiseModel
+from fatqat.noise import Depolarizing, NoiseModel, ReadoutConfusion
 from fatqat.simulator import (
     AtomArraySimulator,
     ClassicalState,
@@ -36,9 +36,6 @@ from fatqat.simulator._engine.optimization.fusion import fuse_blocks, schedule
 from fatqat.simulator._execution_contract import (
     _GateFusionLimits,
     _KernelCapabilities,
-    _ResultRequest,
-    _RunContext,
-    _SimulationConfig,
 )
 
 # Merging is forced at every size so that each test isolates one rule.
@@ -620,120 +617,34 @@ def test_process_shots_run_the_plan_fused_once_in_the_parent(monkeypatch, runtim
     assert fused_counts == reference
 
 
-def test_sampled_expectation_tail_is_never_fused(monkeypatch):
-    engine_cls = _force_limits(monkeypatch, "SV", "numpy")
-    phase = {"tail": False}
-    calls = {"body": 0, "tail": 0, "tail_dispatch": 0}
-    original_schedule = fusion.schedule
-    original_continue = engine_cls.continue_from_states
-    original_dispatch = engine_cls._dispatch_by_shot_strategy
-
-    def counting_schedule(*args, **kwargs):
-        calls["tail" if phase["tail"] else "body"] += 1
-        return original_schedule(*args, **kwargs)
-
-    def continue_tail(engine, *args, **kwargs):
-        phase["tail"] = True
-        try:
-            return original_continue(engine, *args, **kwargs)
-        finally:
-            phase["tail"] = False
-
-    def counting_dispatch(engine, *args, **kwargs):
-        calls["tail_dispatch"] += phase["tail"]
-        return original_dispatch(engine, *args, **kwargs)
-
-    monkeypatch.setattr(fusion, "schedule", counting_schedule)
-    monkeypatch.setattr(engine_cls, "continue_from_states", continue_tail)
-    monkeypatch.setattr(engine_cls, "_dispatch_by_shot_strategy", counting_dispatch)
-    config = {"seed": 5, "fusion": True, "shot_parallelism": "serial"}
-
-    fq.Estimator(Simulator("SV", runtime="numpy")).run(
-        _brick(4, 2),
-        fq.Observable([("ZZII", 1.0), ("XIII", 0.5)]),
-        shots=64,
-        execution_config=config,
-    ).result()
-
-    assert calls["body"] >= 1
-    assert calls["tail"] == 0
-    # Fusion rejects the occupancy that routes a public run to the process
-    # branch; an engine-level test covers that branch.
-    assert calls["tail_dispatch"] == 0
-
-
-def test_process_tail_is_not_fused_when_fusion_is_enabled(monkeypatch):
-    # Public runs cannot reach this branch with fusion on: per-shot tails need
-    # occupancy, which rejects fusion. The engine contract still holds.
-    _force_limits(monkeypatch, "SV", "numpy")
-    simulator = Simulator("SV", runtime="numpy")
-    engine = simulator._engine
-    tail = simulator._prepare_execution(
-        _brick(4, 1, clbits=4),
-        resource_layout=None,
-        initial_state=None,
-        execution_config=None,
-    ).plan
-    record = _record(monkeypatch, type(engine))
-    dispatched = []
-    original_dispatch = type(engine)._dispatch_by_shot_strategy
-
-    def recording_dispatch(self, plan, context, policy, initial_state):
-        dispatched.append(policy.shot_strategy)
-        return original_dispatch(self, plan, context, policy, initial_state)
-
-    monkeypatch.setattr(type(engine), "_dispatch_by_shot_strategy", recording_dispatch)
-    state = EvolutionState(
-        np.eye(1, 16, dtype=complex)[0],
-        ClassicalState(clbits=[0] * 4, occupied={0, 1, 2, 3}),
-    )
-    context = _RunContext(
-        request=_ResultRequest(counts=True, final_state=False),
-        system_dims=(2,) * 4,
-        n_clbits=4,
-        shots=64,
-        seed=5,
-    )
-    config = _SimulationConfig(fusion=True, max_workers=2, seed=5)
-
-    engine.continue_from_states(
-        tuple(tail), [state], context=context, simulation_config=config
-    )
-
-    assert dispatched == ["processes"]
-    assert record.calls == 0
-
-
-def test_exact_expectation_runs_the_gate_pass(monkeypatch):
-    record = _record(monkeypatch, _force_limits(monkeypatch, "SV", "numpy"))
-
-    fq.Estimator(Simulator("SV", runtime="numpy")).run(
-        _brick(4, 2),
-        fq.Observable([("ZZII", 1.0)]),
-        shots=0,
-        execution_config={"fusion": True},
-    ).result()
-
-    assert record.calls >= 1
-
-
-def test_sampled_expectation_without_base_state_runs_the_gate_pass(monkeypatch):
-    # A stochastic channel on a statevector gives every shot its own final
-    # state, so each term reruns the whole plan with its measurement tail.
+@pytest.mark.parametrize("case", ["exact", "readout", "trajectory"])
+def test_estimator_fuses_the_program_once_and_preserves_the_result(monkeypatch, case):
     record = _record(monkeypatch, _force_limits(monkeypatch, "SV", "numpy"))
     noise = NoiseModel()
-    noise.add(Depolarizing(p=0.01), operation=ops.H)
+    if case == "readout":
+        # Force the full measurement tail, including the Y basis rotation.
+        noise.add(ReadoutConfusion(np.array([[0.9, 0.2], [0.1, 0.8]])))
+    elif case == "trajectory":
+        noise.add(Depolarizing(p=0.01), operation=ops.RX)
+
+    estimator = fq.Estimator(Simulator("SV", runtime="numpy", noise=noise))
     program = _brick(4, 2)
-    program.add(ops.H, 0)
+    observable = fq.Observable([("YIII", 1.0)])
 
-    fq.Estimator(Simulator("SV", runtime="numpy", noise=noise)).run(
-        program,
-        fq.Observable([("ZZII", 1.0)]),
-        shots=8,
-        execution_config={"fusion": True, "shot_parallelism": "serial"},
-    ).result()
+    def estimate(fused):
+        config = {"seed": 5, "fusion": fused, "shot_parallelism": "serial"}
+        result = estimator.run(
+            program,
+            observable,
+            shots=0 if case == "exact" else 64,
+            execution_config=config,
+        ).result()
+        return result.get_expectation(), result.get_standard_error()
 
-    assert record.calls >= 1
+    reference = estimate(False)
+    assert estimate(True) == pytest.approx(reference)
+    # A measurement tail continued from the base state needs no second pass.
+    assert record.calls == 1
 
 
 def _occupancy_program():

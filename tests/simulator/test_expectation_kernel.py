@@ -15,6 +15,7 @@ import pytest
 
 import fatqat as fq
 import fatqat.operations as ops
+from fatqat._index_allocation import _radix_strides
 from fatqat.observable import NumberOperator, Observable, Projector
 from fatqat.simulator._engine.numerics.numba_kernels import (
     _expectation as numba_expectation,
@@ -22,7 +23,6 @@ from fatqat.simulator._engine.numerics.numba_kernels import (
 from fatqat.simulator._engine.numerics.numpy_kernels import (
     _expectation as numpy_expectation,
 )
-from fatqat.simulator._engine.numerics.numpy_kernels._measurement import _strides
 
 
 def _runtime(variant, monkeypatch):
@@ -135,7 +135,9 @@ _CASES = {
     "single_y": Observable.from_sparse([("Y", (2,), 1.0)]),
     "projector_one": Observable.from_sparse([("ONE", (2,), 1.0)]),
     "projector_zero": Observable.from_sparse([("ZERO", (0,), 1.0)]),
-    "projector_with_pauli": Observable.from_sparse([(["ZERO", "Z"], (0, 4), 1.0)]),
+    "projector_with_pauli": Observable.from_sparse(
+        [(["ZERO", "Z", "ONE"], (0, 2, 4), 1.0)]
+    ),
     "projector_with_xy": Observable.from_sparse([(["ONE", "X", "Y"], (0, 1, 3), 1.0)]),
     "multi_term": Observable.from_sparse(
         [("ZZ", (0, 1), 1.5), ("XX", (2, 3), -0.5), ("ONE", (4,), 0.25)],
@@ -325,7 +327,7 @@ def test_place_values_decouple_the_kernel_from_subsystem_order(
         for coefficient, factors in observable.terms
     )
     flipped_dims = _DIMS[::-1]
-    flipped_strides = _strides(flipped_dims)  # little-endian
+    flipped_strides = _radix_strides(flipped_dims)
 
     assert mixed_kernels.expectation_statevector(
         psi, flipped_terms, flipped_dims, flipped_strides

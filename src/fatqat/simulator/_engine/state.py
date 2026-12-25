@@ -5,6 +5,7 @@ these records. Compiled multi-shot kernels own their state locally per shot.
 ``BasisState`` is the public basis-state form a run starts from.
 """
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Generic, Mapping, NamedTuple, TypeVar
@@ -39,6 +40,20 @@ class ClassicalState:
     # None means implicitly full occupancy; an empty set means no carriers.
     occupied: set[int] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+def _copy_classical_state(state: ClassicalState) -> ClassicalState:
+    """Give each shot or result its own classical storage."""
+    if (
+        type(state) is ClassicalState
+        and state.clbits is None
+        and state.occupied is None
+        and type(state.extra) is dict
+        and not state.extra
+    ):
+        return ClassicalState()
+    # User data and subclass fields can refer to other parts of the state.
+    return deepcopy(state)
 
 
 @dataclass(frozen=True)

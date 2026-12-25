@@ -373,11 +373,12 @@ def _phases(rng, size):
     [
         ((2,) * 8, (3,), "dense"),  # shortest qubit run that takes the run walk
         ((2,) * 8, (6, 4), "dense"),  # unordered targets, inner target between
+        ((2,) * 10, (8, 3, 6), "dense"),  # eight-term dot across a split run
         ((2,) * 8, (3, 6), "diagonal"),  # bit-reversed offsets
         ((2,) * 8, (3, 6), "permutation"),  # also checked in address order
         ((2,) * 10, (3, 6, 8), "cycles"),  # disjoint cycles and fixed points
         ((256, 64), (1,), "permutation"),  # wide gate: tiles narrower than runs
-        ((3, 3, 2, 3, 2), (2,), "dense"),  # mixed-radix run of 9
+        ((3, 3, 3, 2, 2), (2,), "dense"),  # qutrit dot over a mixed-radix run of 9
         ((2, 2, 2, 3, 3), (3, 4), "diagonal"),
     ],
 )
@@ -445,14 +446,14 @@ def test_contiguous_run_walk_matches_coset_walk(dims, targets, kind):
 @pytest.mark.parametrize(
     ("method", "num_qubits"), [("statevector", 16), ("density_matrix", 8)]
 )
-def test_reordered_permutations_match_numpy_runtime(method, num_qubits):
-    # Large enough that permutations on bit-reversed targets are prepared
-    # with their rows in address order; the result must not change.
+def test_permutations_and_controlled_phase_match_numpy_runtime(method, num_qubits):
+    # CPhase leaves nonconsecutive rows of the superoperator unchanged.
     rng = np.random.default_rng(5)
     program = fq.Program(num_qubits)
     for q in range(num_qubits):
         program.add(ops.U(*rng.uniform(0, 2 * np.pi, 3)), q)
     program.add(ops.Swap, (4, 1))
+    program.add(ops.CPhase(0.37), (4, 1))
     program.add(ops.CX, (1, 4))
     program.add(ops.CCX, (0, 4, 1))
     options = {

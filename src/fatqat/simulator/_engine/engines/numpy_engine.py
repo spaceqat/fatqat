@@ -62,7 +62,6 @@ Semantics differences:
 from __future__ import annotations
 
 from collections.abc import Sequence
-from copy import deepcopy
 from functools import partial
 
 import numpy as np
@@ -87,8 +86,9 @@ from ....observable import _Factors
 from ..numerics.numpy_kernels._expectation import (
     expectation_density_matrix,
     expectation_statevector,
+    sample_qubit_moments,
 )
-from ..state import EvolutionState, _LoweredBasisState
+from ..state import EvolutionState, _LoweredBasisState, _copy_classical_state
 from .base import MatrixEngine
 from .ndarray_engine import _NdarrayEngine
 from ..numerics.numpy_kernels._measurement import (
@@ -141,6 +141,7 @@ class NumpySVEngine(_NdarrayEngine):
     """State-vector engine: evolves ``|psi>`` as a flat little-endian array."""
 
     _expectation_kernel = staticmethod(expectation_statevector)
+    _sample_qubit_moments = staticmethod(sample_qubit_moments)
 
     _capabilities = _EngineCapabilities(
         quantum=_QuantumCapabilities(
@@ -211,6 +212,7 @@ class NumpyDMEngine(_NdarrayEngine):
     """Density-matrix engine: evolves ``rho`` as a ``(size, size)`` matrix."""
 
     _expectation_kernel = staticmethod(expectation_density_matrix)
+    _sample_qubit_moments = staticmethod(sample_qubit_moments)
 
     _capabilities = _EngineCapabilities(
         quantum=_QuantumCapabilities(
@@ -335,7 +337,7 @@ class NumpyFixedPhotonEngine(MatrixEngine[_FixedPhotonState]):
         else:
             quantum = _allocate_fixed_photon(self._dims, quantum)
         self._evolution_state = EvolutionState(
-            quantum, deepcopy(initial_state.classical)
+            quantum, _copy_classical_state(initial_state.classical)
         )
 
     def _expectation_values(

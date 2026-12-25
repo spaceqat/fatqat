@@ -6,10 +6,11 @@ pulse-resolved physical simulation, use the models in ``fatqat.emulator``.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
-from itertools import batched, chain
+from itertools import chain, islice
 from typing import Any
 
 import numpy as np
@@ -24,7 +25,7 @@ from ..estimator._planning import (
     _validate_observable_targets,
 )
 from .._parameter_binding import (
-    _discover_parameters,
+    _has_parameters,
     _normalize_parameter_batch,
     _raise_for_unbound_parameters,
 )
@@ -66,7 +67,12 @@ from .._backends.backend_utils import (
     _validate_result_shots,
 )
 from . import planning
-from ._engine.state import BasisState, EvolutionState, _LoweredBasisState
+from ._engine.state import (
+    BasisState,
+    EvolutionState,
+    _LoweredBasisState,
+    _copy_classical_state,
+)
 from ._execution_contract import (
     _RunContext,
     _PlanFacts,
@@ -457,7 +463,7 @@ class Simulator:
         elif any(
             not isinstance(step, Measurement)
             and isinstance(_element_operation(step.operation, 0), CustomOperation)
-            and _discover_parameters((step,))
+            and _has_parameters(step.operation)
             for step in operations
         ):
             raise UnsupportedOperationError(
@@ -848,7 +854,8 @@ class Simulator:
             )
         if isinstance(initial, EvolutionState):
             return EvolutionState(
-                quantum=initial.quantum, classical=deepcopy(initial.classical)
+                quantum=initial.quantum,
+                classical=_copy_classical_state(initial.classical),
             )
         return EvolutionState(quantum=initial)
 
@@ -1049,6 +1056,7 @@ class Simulator:
             if raw.state is None or raw.classical_state is None:
                 raise RuntimeError("expectation base execution returned no state")
             yield EvolutionState(quantum=raw.state, classical=raw.classical_state)
+            del raw
 
     def _execute_exact_expectation(
         self,
@@ -1138,6 +1146,8 @@ class Simulator:
             )
             for child_seed, bound in zip(child_seeds, bound_occurrences, strict=True)
         ]
+        # Only the integer seeds are needed when replaying term streams.
+        del child_seeds
 
         def sample_terms(
             base_states: Sequence[EvolutionState] | None,
@@ -1189,11 +1199,21 @@ class Simulator:
             # each chunk is evolved, sampled by every term, then released.
             # Small states fit in one chunk, so their terms run back to back.
             states = self._execute_expectation_base(execution)
-            first = next(states)
-            rows = max(1, _SAMPLED_BASE_STATE_BYTES // first.quantum.nbytes)
+            terms = [
+                (bound.engine_factors, bound.tail, context)
+                for bound, context in zip(bound_occurrences, contexts, strict=True)
+            ]
             statistics = []
-            for chunk in batched(chain([first], states), rows):
-                statistics.extend(sample_terms(chunk))
+            for first in states:
+                # batched() reserves the full capacity even for a single row.
+                # Grow with actual entries and release them before refilling.
+                rows = max(1, _SAMPLED_BASE_STATE_BYTES // first.quantum.nbytes)
+                chunk = [first, *islice(states, rows - 1)]
+                direct = self._engine.sample_term_statistics(
+                    chunk, terms, execution.simulation
+                )
+                statistics.extend(direct if direct is not None else sample_terms(chunk))
+                del first, chunk
         occurrences = tuple(bound.occurrence for bound in bound_occurrences)
         return [
             _combine_term_statistics(constants, occurrences, entry, shots=shots)
@@ -1214,11 +1234,8 @@ class Simulator:
         job; no partial list is exposed.
         """
         try:
-            # Run every entry before assembling any result. Every result is
-            # returned, so consuming `execute` lazily saves no memory here, and
-            # interleaving assembly with execution measured ~5-10% slower
-            # for 6 qubit-circuit.
-            raws = list(
+            # Interleaving result assembly with evolution slowed small sweeps.
+            raws = deque(
                 self._engine.execute(
                     execution.plan,
                     context=context,
@@ -1226,17 +1243,7 @@ class Simulator:
                     initial_state=execution.initial_state,
                 )
             )
-            results = [
-                self._assemble_result(
-                    raw=raw,
-                    config=config,
-                    simulation=execution.simulation,
-                    lowering=execution.lowering,
-                    request=context.request,
-                    shots=context.shots,
-                )
-                for raw in raws
-            ]
+            results = self._assemble_batch(raws, execution, config, context)
         except Exception as exc:  # execution-stage failure
             if execution.simulation.error_handling == "raise":
                 raise
@@ -1452,65 +1459,90 @@ class Simulator:
             )
 
     # --- execution ---
+    def _assemble_batch(
+        self,
+        raws: deque[RawResult[np.ndarray]],
+        execution: _PreparedExecution,
+        config: _SimulatorResultConfig,
+        context: _RunContext,
+    ) -> list[Result]:
+        """Resolve shared settings and axes once, with independent results."""
+        request = context.request
+        settings = asdict(execution.simulation)
+        outputs = asdict(config)
+        outputs.update(counts=request.counts, final_state=request.final_state)
+        # Backend extensions may have nested, mutable configuration fields.
+        scalar = all(
+            value is None or type(value) in (bool, int, float, str)
+            for value in chain(settings.values(), outputs.values())
+        )
+        copy_config = dict.copy if scalar else deepcopy
+        axes = None
+        if request.final_state:
+            lowering = execution.lowering
+            axes = _describe_state_axes(
+                tuple(reversed(lowering.engine_allocation.device_operands)),
+                lowering.resource_layout,
+            )
+        results = []
+        # Release each row's count arrays as its public dictionary is built.
+        while raws:
+            metadata = {
+                "shots": context.shots,
+                "backend_name": type(self).__name__,
+                "method": self._state_field,
+                "runtime": self._runtime,
+                "execution_config": copy_config(settings),
+                # Deprecated key; remove with the simulation_config keyword.
+                "simulation_config": copy_config(settings),
+                "result_config": copy_config(outputs),
+            }
+            if axes is not None:
+                metadata["state_axes"] = [axis.copy() for axis in axes]
+            results.append(
+                self._assemble_result(
+                    raw=raws.popleft(),
+                    config=config,
+                    execution=execution,
+                    request=request,
+                    metadata=metadata,
+                )
+            )
+        return results
+
     def _assemble_result(
         self,
         *,
         raw: RawResult[np.ndarray],
         config: _SimulatorResultConfig,
-        simulation: _SimulationConfig,
-        lowering: _LoweringContext,
+        execution: _PreparedExecution,
         request: _ResultRequest,
-        shots: int,
+        metadata: dict[str, Any],
     ) -> Result:
         """Build one public result without depending on execution routing."""
-        engine_allocation = lowering.engine_allocation
-        classical_allocation = lowering.classical_allocation
-        classical_dims = classical_allocation.classical_dims
         counts = None
-        state = raw.state
-        state_requested = request.final_state
         available: set[str] = set()
         if request.counts:
             counts = counts_dict_from_arrays(raw.outcome_keys, raw.outcome_counts)
             available.add("counts")
-        if state_requested:
+        if request.final_state:
             available.add(self._state_field)
         if request.final_classical_state:
             available.add("classical_state")
 
         extra_data = self._additional_result_data(
             config=config,
-            simulation=simulation,
+            simulation=execution.simulation,
             raw=raw,
         )
-        effective_result_config = asdict(config)
-        effective_result_config.update(
-            counts=request.counts,
-            final_state=state_requested,
-        )
-        metadata = {
-            "shots": shots,
-            "backend_name": type(self).__name__,
-            "method": self._state_field,
-            "runtime": self._runtime,
-            "execution_config": asdict(simulation),
-            # Deprecated key; remove with the simulation_config keyword.
-            "simulation_config": asdict(simulation),
-            "result_config": effective_result_config,
-        }
-        if state_requested:
-            metadata["state_axes"] = _describe_state_axes(
-                tuple(reversed(engine_allocation.device_operands)),
-                lowering.resource_layout,
-            )
         return Result(
             counts=counts,
             available=frozenset(available),
-            classical_dims=classical_dims,
+            classical_dims=execution.lowering.classical_allocation.classical_dims,
             data=extra_data,
             metadata=metadata,
             classical_state=raw.classical_state,
-            **{self._state_field: state},
+            **{self._state_field: raw.state},
         )
 
     def _additional_result_data(

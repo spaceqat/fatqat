@@ -40,8 +40,8 @@ from ...numerics.numba_kernels._apply import (
 )
 from ...numerics.numba_kernels._channel import _apply_channel_step, _kraus_stack
 from ...numerics.numba_kernels._measurement import (
-    _sample_index_kernel,
-    _sv_probabilities_kernel,
+    _searchsorted_right,
+    _sv_cdf,
     _project_statevector_strided,
     _sv_reset_kernel,
 )
@@ -697,7 +697,7 @@ def _measure_step(
     """
     start = me_ptr[m]
     length = me_len[m]
-    index = _sample_index_kernel(_sv_probabilities_kernel(state), uniforms[draw])
+    index = _searchsorted_right(_sv_cdf(state), uniforms[draw])
     draw += 1
     state = _project_statevector_strided(
         state, me_stride[start : start + length], me_dim[start : start + length], index

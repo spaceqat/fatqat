@@ -4,12 +4,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from .program import Program
 from .registers import Register, RegisterRef
 from .resource_layout import DeviceOperand
 from .resource_layout import ResourceLayout
+
+
+def _radix_strides(dims: Sequence[int]) -> list[int]:
+    """Little-endian engine place values. Subsystem zero has stride one."""
+    strides = [1] * len(dims)
+    for q in range(1, len(dims)):
+        strides[q] = strides[q - 1] * dims[q - 1]
+    return strides
 
 
 def _describe_state_axes(

@@ -50,7 +50,7 @@ def _rotation_template():
 
 def test_scalar_parameter_sweep_returns_ordered_results():
     theta = fq.Parameter("theta")
-    program = fq.Program(1)
+    program = fq.Program(1, 1)
     program.add(ops.RX(theta), 0)
     values = np.array([0.0, np.pi / 2, np.pi])
 
@@ -60,7 +60,11 @@ def test_scalar_parameter_sweep_returns_ordered_results():
             program,
             {theta: values},
             shots=0,
-            result_config={"counts": False, "final_state": True},
+            result_config={
+                "counts": False,
+                "final_state": True,
+                "final_classical_state": True,
+            },
         )
         .result()
     )
@@ -69,6 +73,10 @@ def test_scalar_parameter_sweep_returns_ordered_results():
     assert len(results) == len(values)
     assert np.allclose(results[0].get_statevector(), [1, 0])
     assert np.allclose(np.abs(results[2].get_statevector()), [0, 1])
+    # Even without measurements, each row owns its classical digits.
+    digits = [result.get_classical_state().clbits for result in results]
+    digits[0][0] = 1
+    assert digits == [[1], [0], [0]]
 
 
 def test_sweep_returns_each_rows_final_classical_state():
@@ -695,8 +703,11 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     qubits = fq.QuantumRegister(2)
     qutrit = fq.QuantumRegister(1, dim=3)
     program = fq.Program([qubits, qutrit])
+    # Fixed dense factors before and between varying phases need a dense slot.
+    program.add(ops.SX, qubits[0])
     program.add(ops.RZ(c), qubits[0])
     program.add(ops.RY(b), qubits[1])
+    program.add(ops.H, qubits[1])
     program.add(ops.RX(a), qubits[0])
     program.add(ops.Phase(a), qubits[1])
     program.add(ops.U(a, b, 0.3), qubits[0])
@@ -705,6 +716,7 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     program.add(ops.U3(c, a, b), qubits[1])
     program.add(ops.CPhase(b), (qubits[0], qubits[1]))
     program.add(ops.RZ(b), qubits[0])
+    program.add(ops.SX, qubits[0])
     program.add(ops.Phase(c), qubits[0])
     # Only the phase on the target depends on the parity of the pair.
     control, target = qubits[1], qubits[0]

@@ -18,10 +18,17 @@ from numba import njit, prange
 from ....._backends.steps import ApplyMatrixStep
 from ..numpy_kernels._fixed_photon import (
     _FixedPhotonState,
+    _fixed_photon_probabilities,
     _gate_blocks,
     _normalize,
 )
 from ._layouts import _MAX_THREADS, _MIN_SIZE_TO_THREAD, _choose_chunk_count
+from ._measurement import _cdf_inplace
+
+
+def _fixed_photon_cdf(state: _FixedPhotonState) -> np.ndarray:
+    """Accumulate the already normalized occupation probabilities."""
+    return _cdf_inplace(_fixed_photon_probabilities(state), 1.0)
 
 
 @njit(cache=True)

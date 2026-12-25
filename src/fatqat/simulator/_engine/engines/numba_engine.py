@@ -112,6 +112,8 @@ from ...._backends.steps import (
     ResetStep,
     ResolvedStep,
 )
+from ...._index_allocation import _radix_strides
+from ....observable import _Factors
 from ....result import reduce_to_counts
 from ....errors import BackendValidationError
 from .._execution_policy import (
@@ -131,8 +133,9 @@ from ..numerics.numba_kernels._fusion import (
     _fuse_operator_payloads,
 )
 from ..numerics.numba_kernels._measurement import (
-    _sv_probabilities_kernel,
-    _dm_probabilities_kernel,
+    _consume_sv_cdf,
+    _sv_cdf,
+    _dm_cdf,
     _project_statevector,
     _project_density_matrix,
     _sample_basis_indices,
@@ -159,15 +162,18 @@ from ..numerics.numba_kernels._channel import (
     _apply_channel_density_matrix,
 )
 from ..numerics.numba_kernels._fixed_photon import (
+    _fixed_photon_cdf,
     _apply_matrix_fixed_photon_numba,
     _fixed_photon_levels_numba,
     _project_fixed_photon_numba,
 )
-from ..numerics.numpy_kernels._fixed_photon import _fixed_photon_probabilities
 from ..numerics.numpy_kernels._reset import _reset_superoperator
 from ..numerics.numba_kernels._expectation import (
+    _pack_qubit_observables,
+    _parallel_qubit_expectations,
     expectation_density_matrix,
     expectation_statevector,
+    sample_qubit_moments,
 )
 from ..optimization import fusion
 from ..state import EvolutionState
@@ -182,7 +188,12 @@ from ..numerics.numpy_kernels._state import (
 )
 from ..numerics.numpy_kernels._channel import _ChannelRouteCache
 from ..numerics.numpy_kernels._reset import _ResetChannelCache
-from ..workflows.python_workflow import _MeasurementKernels, _PythonExecution
+from ..workflows._sampling import _row_rng
+from ..workflows.python_workflow import (
+    _MeasurementKernels,
+    _PythonExecution,
+    _run_single_pass,
+)
 from ..workflows.numba_workflow.operators import (
     _operator_chunks,
     _pack_operator_plan,
@@ -211,6 +222,7 @@ class NumbaSVEngine(_NdarrayEngine):
     """State-vector engine with Numba-jitted numeric kernels."""
 
     _expectation_kernel = staticmethod(expectation_statevector)
+    _sample_qubit_moments = staticmethod(sample_qubit_moments)
 
     _capabilities = _EngineCapabilities(
         quantum=_QuantumCapabilities(
@@ -403,9 +415,10 @@ class NumbaSVEngine(_NdarrayEngine):
                 None
                 if operator
                 else _MeasurementKernels(
-                    _sv_probabilities_kernel,
+                    _sv_cdf,
                     _project_statevector,
                     _sample_basis_indices,
+                    consume_distribution=_consume_sv_cdf,
                 )
             ),
             reset=None if operator else _reset_statevector,
@@ -494,6 +507,69 @@ class NumbaSVEngine(_NdarrayEngine):
             outcome_keys, outcome_counts = reduce_to_counts(rows)
             return RawResult(outcome_keys=outcome_keys, outcome_counts=outcome_counts)
 
+    def _prepare_single_pass(
+        self,
+        plan: tuple[ResolvedStep, ...],
+        context: _RunContext,
+        policy: ExecutionPolicy,
+    ) -> _NumbaSinglePassExecution:
+        payload = self.prepare_payload(
+            plan,
+            system_dims=context.system_dims,
+            n_clbits=context.n_clbits,
+            policy=policy,
+        )
+        # Without sampling there is no per-entry generator to validate the seed.
+        if context.seed is not None and not (
+            payload.sampling.plan or context.request.counts
+        ):
+            np.random.SeedSequence(context.seed)
+        return payload
+
+    def _expectation_batch(
+        self,
+        plan: tuple[ResolvedStep, ...],
+        observables: Sequence[tuple[tuple[float, _Factors], ...]],
+        context: _RunContext,
+        policy: ExecutionPolicy,
+        initial_state: EvolutionState[np.ndarray],
+    ) -> list[tuple[float, ...]]:
+        """Contract qubit observables before each worker discards its state."""
+        dims = context.system_dims
+        if policy.workflow != "numba_single_pass" or any(d != 2 for d in dims):
+            return super()._expectation_batch(
+                plan, observables, context, policy, initial_state
+            )
+        payload = self._prepare_single_pass(plan, context, policy)
+        packed = _pack_qubit_observables(observables, _radix_strides(dims))
+        with self._execution_scope(policy):
+            values = _evolve_sv_batch(
+                payload.batch,
+                slice(None),
+                context,
+                initial_state=initial_state,
+                observables=packed,
+            )
+        return list(map(tuple, values.tolist()))
+
+    def _expectation_values(
+        self,
+        state: np.ndarray,
+        observables: Sequence[tuple[tuple[float, _Factors], ...]],
+        *,
+        policy: ExecutionPolicy,
+    ) -> tuple[float, ...]:
+        if (
+            state.size >= _MIN_SIZE_TO_THREAD
+            and _kernel_thread_workers(policy) > 1
+            and all(d == 2 for d in self._dims)
+            and sum(map(len, observables)) > 1
+        ):
+            packed = _pack_qubit_observables(observables, _radix_strides(self._dims))
+            with self._execution_scope(policy):
+                return tuple(_parallel_qubit_expectations(state, packed).tolist())
+        return super()._expectation_values(state, observables, policy=policy)
+
     def _execute_batch(
         self,
         plan: tuple[ResolvedStep, ...],
@@ -516,13 +592,11 @@ class NumbaSVEngine(_NdarrayEngine):
         # then sample and yield each entry's state; a block is freed once all
         # of its entries are consumed.
         if policy.workflow == "numba_single_pass":
-            payload = self.prepare_payload(
-                plan,
-                system_dims=context.system_dims,
-                n_clbits=context.n_clbits,
-                policy=policy,
-            )
+            payload = self._prepare_single_pass(plan, context, policy)
+            sample = bool(payload.sampling.plan) or context.request.counts
             n_entries = payload.batch.values.shape[0]
+            if sample:
+                row_rng = _row_rng(n_entries, context.seed)
             chunk = max(1, _BATCH_STATE_BYTES // (16 * prod(context.system_dims)))
             for start in range(0, n_entries, chunk):
                 with self._execution_scope(policy):
@@ -533,12 +607,21 @@ class NumbaSVEngine(_NdarrayEngine):
                         initial_state=initial_state,
                     )
                 for state in states:
-                    yield super().execute_payload(
-                        context,
-                        payload.sampling,
-                        policy,
-                        initial_state=EvolutionState(state, initial_state.classical),
+                    # Each row already owns its storage. Terminal measurement
+                    # can project it without initializing another statevector.
+                    self._evolution_state = EvolutionState(
+                        state, initial_state.classical
                     )
+                    outcomes = None
+                    if sample:
+                        outcomes = _run_single_pass(
+                            payload.sampling,
+                            self._evolution_state,
+                            context,
+                            row_rng(context.seed),
+                        )
+                    yield self._collect_result(context, outcomes)
+                del states
             return
 
         if policy.workflow != "numba_trajectories":
@@ -606,6 +689,7 @@ class NumbaDMEngine(_NdarrayEngine):
     """
 
     _expectation_kernel = staticmethod(expectation_density_matrix)
+    _sample_qubit_moments = staticmethod(sample_qubit_moments)
 
     _capabilities = _EngineCapabilities(
         quantum=_QuantumCapabilities(
@@ -691,7 +775,7 @@ class NumbaDMEngine(_NdarrayEngine):
                 None
                 if operator
                 else _MeasurementKernels(
-                    _dm_probabilities_kernel,
+                    _dm_cdf,
                     _project_density_matrix,
                     _sample_basis_indices,
                 )
@@ -973,7 +1057,7 @@ class NumbaFixedPhotonEngine(NumpyFixedPhotonEngine):
             apply_matrix=partial(_apply_matrix_fixed_photon_numba, **threads),
             apply_channel=None,
             measurement=_MeasurementKernels(
-                _fixed_photon_probabilities,
+                _fixed_photon_cdf,
                 partial(_project_fixed_photon_numba, **threads),
                 _sample_basis_indices,
                 _fixed_photon_levels_numba,

@@ -302,9 +302,17 @@ def test_superop_handles_qutrit_registers(runtime):
 
 
 @pytest.mark.parametrize(
-    "runtime, fusion", [("numpy", False), ("numba", False), ("numba", True)]
+    "runtime, fusion, mix_identity",
+    [
+        ("numpy", False, False),
+        ("numba", False, False),
+        ("numba", True, False),
+        ("numba", False, True),
+    ],
 )
-def test_nonadjacent_channel_and_superop_use_public_target_positions(runtime, fusion):
+def test_nonadjacent_channel_and_superop_use_public_target_positions(
+    runtime, fusion, mix_identity
+):
     if runtime == "numba":
         pytest.importorskip("numba")
 
@@ -318,13 +326,15 @@ def test_nonadjacent_channel_and_superop_use_public_target_positions(runtime, fu
     kraus = np.zeros((4, 4), dtype=complex)
     permutation = np.asarray([2, 0, 3, 1])
     kraus[permutation, np.arange(4)] = np.exp(1j * np.asarray([0.2, -0.4, 0.7, 1.1]))
-    full_kraus = _embed_public(kraus, (2, 0), (2, 2, 2))
+    # Mixing in the identity gives two nonzeros in each superoperator row.
+    operators = (0.8 * kraus, 0.6 * np.eye(4)) if mix_identity else (kraus,)
+    embedded = [_embed_public(k, (2, 0), (2, 2, 2)) for k in operators]
     rho = _random_density_matrix(8, seed=29)
 
     matrix_map = MatrixImplementationMap()
     matrix_map.add(Carrier, np.eye(4, dtype=complex))
     matrix_map.add(
-        EmbeddedChannel, lambda _channel, *, targets: (kraus,), device_operands=(2, 0)
+        EmbeddedChannel, lambda _channel, *, targets: operators, device_operands=(2, 0)
     )
     noise = fq.NoiseModel()
     noise.add(EmbeddedChannel(), operation=Carrier)
@@ -342,6 +352,7 @@ def test_nonadjacent_channel_and_superop_use_public_target_positions(runtime, fu
         .run(
             program,
             initial_state=rho,
+            execution_config=config,
             result_config={"counts": False, "final_state": True},
         )
         .result()
@@ -353,8 +364,8 @@ def test_nonadjacent_channel_and_superop_use_public_target_positions(runtime, fu
         .result()
         .get_superop()
     )
-    assert np.allclose(evolved, full_kraus @ rho @ full_kraus.conj().T, atol=_ATOL)
-    assert np.allclose(superop, np.kron(full_kraus.conj(), full_kraus), atol=_ATOL)
+    assert np.allclose(evolved, sum(k @ rho @ k.conj().T for k in embedded), atol=_ATOL)
+    assert np.allclose(superop, sum(np.kron(k.conj(), k) for k in embedded), atol=_ATOL)
 
 
 # --- runtime parity ---

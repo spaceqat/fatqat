@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
-
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, nullcontext
@@ -33,7 +31,7 @@ from .._execution_policy import (
 from ..binding import _bind_parameter_batch
 from ..optimization import fusion
 from ..parallel import _run_shots_in_processes
-from ..state import EvolutionState, QuantumDataT
+from ..state import EvolutionState, QuantumDataT, _copy_classical_state
 from ..workflows.python_workflow import (
     _PythonExecution,
     _run_operator_plan,
@@ -268,6 +266,15 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
             return rows, None
         return schedule.apply(rows, dims), schedule
 
+    def sample_term_statistics(
+        self,
+        states: Sequence[EvolutionState[QuantumDataT]],
+        terms: Sequence[tuple[_Factors, tuple[ResolvedStep, ...], _RunContext]],
+        simulation_config: SimulationConfig,
+    ) -> list[list[tuple[int, int]]] | None:
+        """Consume the base states for sample sums, or defer without modifying them."""
+        return None
+
     def continue_from_states(
         self,
         tail: tuple[ResolvedStep, ...],
@@ -331,23 +338,30 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
         )
         if not observables:
             return []
+        return self._expectation_batch(
+            plan, observables, context, policy, initial_state
+        )
+
+    def _expectation_batch(
+        self,
+        plan: tuple[ResolvedStep, ...],
+        observables: Sequence[tuple[tuple[float, _Factors], ...]],
+        context: _RunContext,
+        policy: ExecutionPolicy,
+        initial_state: EvolutionState[QuantumDataT],
+    ) -> list[tuple[float, ...]]:
+        """Contract each state as it arrives so only scalar results accumulate."""
         values = []
-        # Contract each entry as it is yielded, so only one evolved state is
-        # alive at a time; the caller keeps only the scalar values. Unlike
-        # `Simulator._execute_plan`, which collects every entry first, this
-        # interleaves engine runs with contraction, which measured ~10-20%
-        # slower for small (6-qubit) states.
-        for raw in self.execute(
-            plan,
-            context=context,
-            simulation_config=simulation_config,
-            initial_state=initial_state,
-        ):
+        for raw in self._execute_batch(plan, context, policy, initial_state):
             if raw.state is None:
                 raise RuntimeError("expectation execution returned no state")
             values.append(
                 self._expectation_values(raw.state, observables, policy=policy)
             )
+            # A for loop keeps its previous result alive while requesting the
+            # next one. Release both references before allocating another state.
+            del raw
+            self._state = None
         return values
 
     def _dispatch_by_shot_strategy(
@@ -412,7 +426,6 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
         assert policy.shot_strategy != "processes"
         self.configure_system(context.system_dims, context.n_clbits)
         with self._execution_scope(policy):
-            state_requested = context.request.final_state
             outcomes = None
             if policy.execution_path == "per_shot":
                 rows = self._run_per_shot(
@@ -445,27 +458,32 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
                     assert policy.execution_path == "single_pass"
                     assert self._evolution_state is not None
                     outcomes = _run_single_pass(
-                        payload,
-                        self._evolution_state,
-                        context,
-                        rng,
-                        state_requested=state_requested,
+                        payload, self._evolution_state, context, rng
                     )
-            outcome_keys, outcome_counts = outcomes or (None, None)
-            state = self.export_state() if state_requested else None
-            classical_state = None
-            if context.request.final_classical_state:
-                # Copy so later execution cannot change the returned digits.
-                assert self._evolution_state is not None
-                classical_state = deepcopy(self._evolution_state.classical)
-                if classical_state.clbits is None:
-                    classical_state.clbits = [0] * context.n_clbits
-            return RawResult(
-                outcome_keys=outcome_keys,
-                outcome_counts=outcome_counts,
-                state=state,
-                classical_state=classical_state,
-            )
+            return self._collect_result(context, outcomes)
+
+    def _collect_result(
+        self, context: _RunContext, outcomes: tuple[np.ndarray, np.ndarray] | None
+    ) -> RawResult[QuantumDataT]:
+        """Collect the requested outputs from the current evolution."""
+        outcome_keys, outcome_counts = outcomes or (None, None)
+        state = self.export_state() if context.request.final_state else None
+        classical_state = None
+        if context.request.final_classical_state:
+            # Copy so later execution cannot change the returned digits.
+            assert self._evolution_state is not None
+            classical_state = _copy_classical_state(self._evolution_state.classical)
+            if classical_state.clbits is None:
+                classical_state.clbits = [0] * context.n_clbits
+        if not context.request.final_state:
+            # Keeping a simulator alive after sampling must not pin the state.
+            self._state = None
+        return RawResult(
+            outcome_keys=outcome_keys,
+            outcome_counts=outcome_counts,
+            state=state,
+            classical_state=classical_state,
+        )
 
     def execute_worker_shots(
         self,
