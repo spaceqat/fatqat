@@ -351,6 +351,10 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
             values.append(
                 self._expectation_values(raw.state, observables, policy=policy)
             )
+            # A for loop keeps its previous result alive while requesting the
+            # next one. Release both references before allocating another state.
+            del raw
+            self._state = None
         return values
 
     def _dispatch_by_shot_strategy(
