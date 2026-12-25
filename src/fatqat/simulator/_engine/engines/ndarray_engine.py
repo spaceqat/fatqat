@@ -62,7 +62,9 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
         dims = context.system_dims
         if any(d != 2 for d in dims):
             return None
-        for _, tail, _ in terms:
+        strides = _strides(dims)
+        groups = {}
+        for i, (factors, tail, request) in enumerate(terms):
             readout = tail[-1]
             assert isinstance(readout, MeasurementStep)
             if (
@@ -70,9 +72,12 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
                 or readout.reported_digit_maps is not None
             ):
                 return None
-        # All tails end in one ideal measurement. Prepare the basis changes
-        # together for layout reuse, but apply each to its own copy.
-        rotations = tuple(step for _, tail, _ in terms for step in tail[:-1])
+            x, z, zero, one = _term_masks(factors, strides)
+            # X and Y sites determine the basis change. Only Y flips and
+            # changes sign. Each occurrence still gets its own random stream.
+            _, members = groups.setdefault((x, x & z), (tail[:-1], []))
+            members.append((i, request.seed, x | z, zero, one))
+        rotations = tuple(step for gates, _ in groups.values() for step in gates)
         policy = self._select_policy(
             rotations,
             context=context,
@@ -84,11 +89,6 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
         payload = self.prepare_payload(
             rotations, system_dims=dims, n_clbits=context.n_clbits, policy=policy
         )
-        strides = _strides(dims)
-        prepared = [
-            (tail[:-1], _term_masks(factors, strides), request.seed)
-            for factors, tail, request in terms
-        ]
         measure = payload.measurement
 
         def distribution(state, gates):
@@ -99,22 +99,19 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
             return measure.distribution(state)
 
         def sample_row(state):
-            diagonal = None
-            row = []
-            for gates, (x, z, zero, one), seed in prepared:
-                if not gates and diagonal is None:
-                    diagonal = distribution(state, gates)
-                # X and Y have been rotated into Z.
-                row.append(
-                    self._sample_qubit_moments(
-                        distribution(state, gates) if gates else diagonal,
+            row = [(0, 0)] * len(terms)
+            for gates, members in groups.values():
+                basis = distribution(state, gates)
+                for i, seed, sign, zero, one in members:
+                    row[i] = self._sample_qubit_moments(
+                        basis,
                         np.random.default_rng(seed),
                         context.shots,
-                        x | z,
+                        sign,
                         zero,
                         one,
                     )
-                )
+                del basis
             return row
 
         with self._execution_scope(policy):
