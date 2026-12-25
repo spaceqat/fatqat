@@ -475,6 +475,9 @@ class MatrixEngine(ABC, Generic[QuantumDataT]):
             classical_state = _copy_classical_state(self._evolution_state.classical)
             if classical_state.clbits is None:
                 classical_state.clbits = [0] * context.n_clbits
+        if not context.request.final_state:
+            # Keeping a simulator alive after sampling must not pin the state.
+            self._state = None
         return RawResult(
             outcome_keys=outcome_keys,
             outcome_counts=outcome_counts,
