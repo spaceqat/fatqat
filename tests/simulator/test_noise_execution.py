@@ -146,10 +146,17 @@ def test_viewed_gate_resolves_a_channel_per_expanded_member():
     assert facts.has_channel is True
 
 
-def test_reset_attached_channels_reject_at_admission():
+def test_reset_attached_channel_acts_after_the_reset():
     noise = NoiseModel()
-    with pytest.raises(ValueError, match="Reset"):
-        noise.add(Depolarizing(p=0.1), operation=ops.Reset)
+    noise.add(Depolarizing(p=0.4), operation=ops.Reset)
+    backend = Simulator(method="density_matrix", noise=noise)
+    program = fq.Program(1)
+    program.add(ops.X, 0)
+    program.add(ops.Reset, 0)
+    result = backend.run(program, result_config={"counts": False, "final_state": True})
+    rho = result.result().get_density_matrix()
+    # the reset leaves |0>, then depolarizing moves p / 2 of it to |1>
+    assert np.real(np.diag(rho)) == pytest.approx([0.8, 0.2])
 
 
 # --- path classification ---
@@ -212,6 +219,29 @@ def test_density_matrix_channel_is_exact():
 
     expected = (1 - p) * np.diag([0.0, 1.0]) + p * np.eye(2) / 2
     assert np.allclose(result.get_density_matrix(), expected)
+
+
+def test_numpy_qubit_channel_preserves_complex_coherences():
+    class PhasedDamping(Channel):
+        """Damp the excited level and rotate the surviving amplitude."""
+
+    kraus = (np.diag([1, 0.8j]), np.array([[0, 0.6], [0, 0]]))
+    channel_map = default_matrix_implementation_map()
+    channel_map.add(PhasedDamping, lambda channel, *, targets: kraus)
+    noise = NoiseModel()
+    noise.add(PhasedDamping(), operation=ops.CX, target_positions=1)
+    program = fq.Program(2)
+    program.add(ops.H, 0)
+    program.add(ops.CX, (0, 1))
+    backend = Simulator(
+        "DM", runtime="numpy", noise=noise, implementation_map=channel_map
+    )
+
+    result = backend.run(program).result().get_density_matrix()
+    no_jump = np.array([1, 0, 0, 0.8j]) / np.sqrt(2)
+    jump = np.array([0, 0, 0.6, 0]) / np.sqrt(2)
+    expected = np.outer(no_jump, no_jump.conj()) + np.outer(jump, jump)
+    np.testing.assert_allclose(result, expected)
 
 
 def test_transition_relaxation_distinguishes_sequential_and_shared_jumps():

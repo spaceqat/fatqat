@@ -1,21 +1,9 @@
 # Write quantum computations with Program
 
-[`Program`][fatqat.Program] is what you build and pass to every FatQat
-backend. If you are used to a `Circuit` class, this is FatQat's broader
+[`Program`][fatqat.Program] is the object used to describe a quantum computation
+in FatQat. If you are used to a `Circuit` class, this is FatQat's broader
 equivalent: it can contain circuit gates, measurements, classical conditions,
-symbolic parameters, qubits and qudits, and direct physical controls. A Program
-records its resources and ordered instructions without deciding how a backend
-will execute them.
-
-If you want the compiler to map and route a static gate circuit before it is
-run, construct a [`LogicalProgram`][fatqat.LogicalProgram] instead. It keeps
-the same register and authoring model while restricting operations to the
-device-independent compiler frontend. The [compiler workflow](compiler.md)
-describes its supported gates and source restrictions.
-
-This chapter begins with a small qubit circuit, then introduces registers,
-feedforward, reusable parameters, mixed local dimensions, drawing, and direct
-controls.
+symbolic parameters, qubits and qudits, and direct physical controls.
 
 ## Declare the program's resources
 
@@ -75,6 +63,36 @@ These few operations illustrate the calling pattern. The
 [operations API reference](../api/operations.md) lists the complete
 operation set and exact definitions.
 
+## Apply one operation to several slots
+
+Index a quantum register with a slice or a list to select several slots. A
+gate added on such a selection acts on each selected slot. For a gate with
+several targets, pass one selection per operand; the gate acts on the slots
+at each position:
+
+```pycon
+>>> atoms = fq.QuantumRegister(4, name="atoms")
+>>> bits = fq.ClassicalRegister(2, name="bits")
+>>> array_program = fq.Program([atoms], [bits])
+>>> array_program.add(ops.RY(0.4), atoms[1:3])
+>>> array_program.add(ops.CZ, (atoms[[0, 2]], atoms[[1, 3]]))
+>>> array_program.measure(atoms[[0, 2]], bits[0:2])
+```
+
+The `CZ` acts on slots 0 and 1 and on slots 2 and 3. Selections used
+together must have the same length and share no slot. The measurement
+writes slots 0 and 2 to classical slots 0 and 1. See
+[register selections](../api/registers.md#register-selections) for the
+accepted forms.
+
+To give each selected slot its own value, wrap the gate type and the values
+in [`fq.broadcast`][fatqat.broadcast]. Here `RX` turns slot 0 by 0.1 and
+slot 3 by 0.2:
+
+```pycon
+>>> array_program.add(fq.broadcast(ops.RX, [0.1, 0.2]), atoms[[0, 3]])
+```
+
 ## Use mid-circuit measurement and feedforward
 
 A measurement is an ordered Program instruction, just like a gate. It can end
@@ -128,7 +146,7 @@ original template remains available for other values:
 >>> template.add(ops.RY(theta), 0)
 >>> quarter_turn = template.assign_parameters({theta: np.pi / 2})
 >>> half_turn = template.assign_parameters({theta: np.pi})
->>> template_backend = fq.simulator.Simulator("SV", runtime="numpy")
+>>> template_backend = fq.simulator.Simulator("SV")
 >>> quarter_state = template_backend.run(quarter_turn).result().get_statevector()
 >>> half_state = template_backend.run(half_turn).result().get_statevector()
 >>> round(float(abs(quarter_state[1]) ** 2), 3)
@@ -268,9 +286,6 @@ plt.show()
     plt.show()
     ```
 
-Both renderers show the instructions recorded in the Program, not the result
-of executing them.
-
 !!! important
 
     The circuit drawing uses one wire per quantum or classical slot and does not
@@ -285,6 +300,27 @@ identify the physical resources. The
 [Hamiltonian-emulation chapter](hamiltonian-emulation.md) visualizes these
 controls as waveforms and timelines instead.
 
+## Save and reload a Program
+
+[`to_json`][fatqat.Program.to_json] writes a Program as JSON text, and
+[`Program.from_json`][fatqat.Program.from_json] reads it back. Unlike OpenQASM
+export, nothing is lost: qudit registers, custom operations, conditions, and
+unbound parameters all come back. Pass your parameter objects when loading so
+you can bind the restored Program with them:
+
+```pycon
+>>> text = template.to_json()
+>>> restored = fq.Program.from_json(text, parameters=[theta])
+>>> restored.assign_parameters({theta: np.pi}).instructions[0].operation
+RY(theta=3.141592653589793)
+```
+
+To keep a Program in a file, write the text with
+`Path("program.json").write_text(text)` and read it back with `read_text()`. A
+custom operation is saved by its module and class name, so the package that
+defines it must be installed where you load the file. See
+[Program files](../api/program-files.md) for details.
+
 ## Understand validation
 
 `Program` validates structure as you build it: references must belong to the
@@ -293,7 +329,5 @@ measured quantum and classical dimensions must agree. The selected backend
 then checks whether it supports those operations, dimensions, controls, and
 classical behavior.
 
-Continue with [choose how much physics to model](execution-models.md) to see
-how different backends interpret a Program. Use the
-[Program API](../api/program.md) when you need exact accepted forms or
-validation behavior.
+See the [Program API](../api/program.md) for accepted input forms and validation
+rules.

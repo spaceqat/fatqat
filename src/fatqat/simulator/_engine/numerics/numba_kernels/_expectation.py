@@ -1,35 +1,33 @@
-"""Numba inner kernels for the expectation-value pass.
+"""Numba kernels for expectation values.
 
-Same arithmetic as the NumPy kernels in ``numpy_kernels._expectation``, same term
-algebra (see that module for why a term is a phased permutation) - only the innermost
-sweep over ``2**n`` amplitudes moves into compiled code. The term loop, the mask
-packing, and the coefficient bookkeeping stay in Python, where they cost
-O(factors) and never touch the state.
-
-The caller's per-subsystem place values are translated into the small bit
-masks (or passed as strides) before these kernels run, so the compiled loops
-never need to know which subsystem is most significant and never permute or
-copy the state.
-
-The win is not "NumPy is slow". It is that the NumPy form has to materialize
-what a loop can consume in flight: per term it allocates the permuted index, the
-popcount, the sign, the projector mask, and the gathered ``state[permuted]`` -
-five full-length temporaries, one of them a fancy-index gather that reads memory
-in permuted order. The compiled loop keeps the running sum in a register and
-touches each amplitude once.
-
+Both runtimes use the same term masks and mixed-dimension tables. Compiled
+qubit sweeps pack the observables once and contract each state in its worker.
+Large qubit states can instead distribute the terms across workers.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import NamedTuple
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 
 from .....observable import _Factors
-from ..numpy_kernels._expectation import _layout, _sum_terms, _table, _term_masks
+from .._observable_terms import (
+    KIND_X,
+    KIND_Y,
+    KIND_Z,
+    KIND_PROJECTOR,
+    KIND_NUMBER,
+    _layout,
+    _sum_terms,
+    _table,
+    _term_masks,
+    _y_count,
+)
 from ._apply import _advance_base, _contiguous_run, _spread_base
+from ._measurement import _searchsorted_right
 
 
 @njit(cache=True, inline="always")
@@ -51,6 +49,31 @@ def _odd_parity(value: int) -> bool:
     return (folded & 1) == 1
 
 
+def sample_qubit_moments(cdf, rng, shots, sign, zero, one):
+    """Draw the basis sampler's uniform stream in at most 512 KiB batches."""
+    total = surviving = 0
+    while shots:
+        count = min(shots, 1 << 16)
+        value, kept = _qubit_moments_kernel(cdf, rng.random(count), sign, zero, one)
+        total += value
+        surviving += kept
+        shots -= count
+    return total, surviving
+
+
+@njit(cache=True)
+def _qubit_moments_kernel(cdf, uniforms, sign, zero, one):
+    """Accumulate both raw sums without storing a sample array."""
+    total = surviving = 0
+    for u in uniforms:
+        index = _searchsorted_right(cdf, u)
+        if (index & one) == one and (index & zero) == 0:
+            total += -1 if _odd_parity(index & sign) else 1
+            # Each outcome is +1 or -1 unless a projector rejects it.
+            surviving += 1
+    return total, surviving
+
+
 # Summation block length. A flat running sum accumulates rounding error as
 # O(N * eps), which at N = 2**20 is a real loss next to what `np.vdot` gives:
 # NumPy sums pairwise, growing as O(log N * eps). Summing per block and then
@@ -66,6 +89,34 @@ _BLOCK_STEPS = 256
 
 
 @njit(cache=True)
+def _projected_term(data, x_mask, z_mask, zero_mask, one_mask):
+    """Walk only basis indices admitted by a qubit projector product."""
+    fixed = zero_mask | one_mask
+    i = one_mask
+    total = 0j
+    while i < data.shape[0]:
+        # Retain the original block boundaries and summation order.
+        stop = min((i // _BLOCK + 1) * _BLOCK, data.shape[0])
+        block = 0j
+        while i < stop:
+            partner = i ^ x_mask
+            if data.ndim == 1:
+                value = np.conj(data[i]) * data[partner]
+                sign_index = partner
+            else:
+                value = data[i, partner]
+                sign_index = i
+            if _odd_parity(sign_index & z_mask):
+                block -= value
+            else:
+                block += value
+            # Carry through fixed bits, then restore their required values.
+            i = (((i | fixed) + 1) & ~fixed) | one_mask
+        total += block
+    return total
+
+
+@njit(cache=True)
 def qubit_statevector_term(
     state: np.ndarray,
     x_mask: int,
@@ -78,22 +129,30 @@ def qubit_statevector_term(
     Mirrors the NumPy form, including which index the diagonal masks are
     evaluated on: ``sum_i conj(psi_i) * weight(i XOR x) * psi_{i XOR x}``.
     """
+    if x_mask:
+        # XOR pairs the amplitudes. Fix one flipped bit to visit each
+        # pair once. Its reverse is the conjugate, negated for odd Y parity.
+        pivot = x_mask & -x_mask
+        half = _projected_term(state, x_mask, z_mask, zero_mask | pivot, one_mask)
+        if _odd_parity(x_mask & z_mask):
+            return half - np.conj(half)
+        return half + np.conj(half)
+    if zero_mask or one_mask:
+        return _projected_term(state, x_mask, z_mask, zero_mask, one_mask)
     size = state.shape[0]
-    total = 0.0 + 0.0j
+    total = 0.0
     for start in range(0, size, _BLOCK):
         stop = min(start + _BLOCK, size)
-        block = 0.0 + 0.0j
+        block = 0.0
         for i in range(start, stop):
-            permuted = i ^ x_mask
-            if (permuted & one_mask) != one_mask or (permuted & zero_mask) != 0:
-                continue  # a projector rejected this basis state
-            contribution = np.conj(state[i]) * state[permuted]
-            if _odd_parity(permuted & z_mask):
+            value = state[i]
+            contribution = value.real * value.real + value.imag * value.imag
+            if _odd_parity(i & z_mask):
                 block -= contribution
             else:
                 block += contribution
         total += block
-    return total
+    return complex(total)
 
 
 # Largest digit table the mixed-dimension kernels build. Rows are 24 bytes, so
@@ -112,25 +171,21 @@ def _digit_partner_and_weight(
     kinds: np.ndarray,
     levels: np.ndarray,
 ) -> tuple[int, float]:
-    """Return basis state ``j``'s flip partner and the term's weight on ``j``.
-
-    Kinds 0, 1, 2 are X, Y, Z (on qubits), 3 a projector onto ``levels[f]``,
-    and 4 the number operator.
-    """
+    """Return basis state ``j``'s flip partner and the term's weight on ``j``."""
     partner = j
     weight = 1.0
     for f in range(kinds.shape[0]):
         digit = (j // strides[f]) % dims[f]
         kind = kinds[f]
-        if kind <= 1:
+        if kind in (KIND_X, KIND_Y):
             partner += strides[f] * (1 - 2 * digit)
-        if kind in (1, 2):
+        if kind in (KIND_Y, KIND_Z):
             if digit == 1:
                 weight = -weight
-        elif kind == 3:
+        elif kind == KIND_PROJECTOR:
             if digit != levels[f]:
                 return partner, 0.0
-        elif kind == 4:
+        elif kind == KIND_NUMBER:
             weight *= digit
     return partner, weight
 
@@ -281,14 +336,14 @@ def qubit_density_matrix_term(
     reads ``2**n`` entries rather than the full ``4**n`` matrix - the same
     access pattern as the NumPy form, without gathering it into a temporary.
     """
+    if zero_mask or one_mask:
+        return _projected_term(rho, x_mask, z_mask, zero_mask, one_mask)
     size = rho.shape[0]
     total = 0.0 + 0.0j
     for start in range(0, size, _BLOCK):
         stop = min(start + _BLOCK, size)
         block = 0.0 + 0.0j
         for j in range(start, stop):
-            if (j & one_mask) != one_mask or (j & zero_mask) != 0:
-                continue
             entry = rho[j, j ^ x_mask]
             if _odd_parity(j & z_mask):
                 block -= entry
@@ -298,6 +353,68 @@ def qubit_density_matrix_term(
     return total
 
 
+class _QubitObservables(NamedTuple):
+    """Each weighted term refers to one distinct set of qubit masks."""
+
+    offsets: np.ndarray
+    masks: np.ndarray
+    indices: np.ndarray
+    weights: np.ndarray
+
+
+def _pack_qubit_observables(
+    observables: Sequence[tuple[tuple[float, _Factors], ...]], strides: Sequence[int]
+) -> _QubitObservables:
+    offsets = [0]
+    masks = {}
+    indices = []
+    weights = []
+    for terms in observables:
+        for coefficient, factors in terms:
+            if coefficient:
+                key = _term_masks(factors, strides)
+                indices.append(masks.setdefault(key, len(masks)))
+                weights.append(coefficient * (1j ** _y_count(factors)))
+        offsets.append(len(weights))
+    return _QubitObservables(
+        np.asarray(offsets, dtype=np.int64),
+        np.asarray(list(masks), dtype=np.int64).reshape(-1, 4),
+        np.asarray(indices, dtype=np.int64),
+        np.asarray(weights, dtype=np.complex128),
+    )
+
+
+@njit(cache=True, inline="always")
+def _evaluate_qubit_terms(state, observables, out):
+    """Contract each term once, then accumulate in the original order."""
+    masks = observables.masks
+    values = np.empty(masks.shape[0], dtype=np.complex128)
+    for t in prange(values.size):  # pylint: disable=not-an-iterable
+        values[t] = qubit_statevector_term(
+            state, masks[t, 0], masks[t, 1], masks[t, 2], masks[t, 3]
+        )
+    offsets = observables.offsets
+    for i in range(out.size):
+        total = 0.0 + 0.0j
+        for t in range(offsets[i], offsets[i + 1]):
+            total += observables.weights[t] * values[observables.indices[t]]
+        out[i] = total.real
+
+
+@njit(cache=True)
+def _contract_qubit_observables(state, observables, out):
+    """Sweep workers already run in parallel, so run the term loop serially."""
+    _evaluate_qubit_terms(state, observables, out)
+
+
+@njit(cache=True, parallel=True)
+def _parallel_qubit_expectations(state, observables):
+    """Share one state across workers for the term loop."""
+    out = np.empty(observables.offsets.size - 1, dtype=np.float64)
+    _evaluate_qubit_terms(state, observables, out)
+    return out
+
+
 def _expectation(
     data: np.ndarray,
     terms: tuple[tuple[float, _Factors], ...],
@@ -305,6 +422,7 @@ def _expectation(
     strides: Sequence[int],
     *,
     density: bool,
+    shared: dict[_Factors, complex] | None,
 ) -> float:
     qubits = all(dim == 2 for dim in dims)
     qubit_kernel = qubit_density_matrix_term if density else qubit_statevector_term
@@ -323,7 +441,7 @@ def _expectation(
             )
         return table_kernel(data, *_table(term), term.rest_strides, term.rest_dims)
 
-    return _sum_terms(terms, term_value)
+    return _sum_terms(terms, term_value, shared)
 
 
 def expectation_statevector(
@@ -331,9 +449,10 @@ def expectation_statevector(
     terms: tuple[tuple[float, _Factors], ...],
     dims: Sequence[int],
     strides: Sequence[int],
+    shared: dict[_Factors, complex] | None = None,
 ) -> float:
     """Return ``<psi|O|psi>`` with the compiled kernels (see the NumPy form)."""
-    return _expectation(state, terms, dims, strides, density=False)
+    return _expectation(state, terms, dims, strides, density=False, shared=shared)
 
 
 def expectation_density_matrix(
@@ -341,6 +460,7 @@ def expectation_density_matrix(
     terms: tuple[tuple[float, _Factors], ...],
     dims: Sequence[int],
     strides: Sequence[int],
+    shared: dict[_Factors, complex] | None = None,
 ) -> float:
     """Return ``Tr(rho O)`` with the compiled kernels (see the NumPy form)."""
-    return _expectation(rho, terms, dims, strides, density=True)
+    return _expectation(rho, terms, dims, strides, density=True, shared=shared)

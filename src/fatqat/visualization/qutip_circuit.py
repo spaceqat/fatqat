@@ -1,7 +1,7 @@
 """Draw FATQAT programs through QuTiP-QIP.
 
 :meth:`fatqat.Program.draw` is the normal entry point. Use
-:func:`to_qubit_circuit` when you need the intermediate QuTiP-QIP circuit and
+:func:`to_qutip_circuit` when you need the intermediate QuTiP-QIP circuit and
 its renderer options. Conversion is one-way and intended only for drawing;
 custom-operation placeholders in the returned circuit are not executable.
 
@@ -14,12 +14,13 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
+import warnings
 from typing import TYPE_CHECKING, Any
 
 from .. import operations as ops
 from ..errors import UnsupportedOperationError
 from ..operations import Measurement, PulseOperation
-from ..registers import RegisterRef, RegisterView, _view_members
+from ..registers import RegisterRef
 from ._style import (
     _OUTLINE_LINEWIDTH,
     _STRUCTURE_LINEWIDTH,
@@ -318,7 +319,7 @@ def _adapt_legacy_condition_controls(circuit) -> None:
     map each cbit into the renderer's combined qbit/cbit layer arrays:
     ``c0 -> -num_cbits``, ..., ``cN -> -1``. The replacement remains local to
     the fresh circuit created by :meth:`fatqat.Program.draw`;
-    :func:`to_qubit_circuit` keeps returning its normal semantic translation.
+    :func:`to_qutip_circuit` keeps returning its normal semantic translation.
     """
     from qutip_qip.operations import Gate
 
@@ -335,6 +336,34 @@ def _adapt_legacy_condition_controls(circuit) -> None:
             controls=list(gate.controls or ()) + virtual_controls,
             arg_label=getattr(gate, "arg_label", None) or gate.name,
         )
+
+
+def _add_custom_box_colors(theme, circuit, fatqat_style, background) -> None:
+    """Give every custom box name its own fill, in order of first appearance.
+
+    Custom operations would otherwise all share ``default_gate``. Colors come
+    from the same palette as the built-in gates, starting after the colors the
+    common built-ins use, with the same restrained tint. Once the palette is
+    used up, a lighter tint keeps the next names distinct from the first ones.
+    """
+    reserved = set(theme) | {"barrier", "|0>", _BARRIER_RENDER_LABEL}
+    reserved.update(name for name, _, _ in _NATIVE_GATES.values())
+    items = circuit.instructions if hasattr(circuit, "instructions") else circuit.gates
+    names = []
+    for item in items:
+        gate = getattr(item, "operation", item)
+        name = getattr(gate, "name", None)
+        if (
+            isinstance(name, str)
+            and name not in reserved
+            and type(gate).__name__ != "Measurement"
+            and name not in names
+        ):
+            names.append(name)
+    size = len(fatqat_style.series)
+    for position, name in enumerate(names):
+        amount = 0.38 if (position // size) % 2 == 0 else 0.2
+        theme[name] = _tint(fatqat_style.series_color(3 + position), background, amount)
 
 
 def _render_matplotlib(circuit, **kwargs):
@@ -427,6 +456,7 @@ def _render_matplotlib(circuit, **kwargs):
             "BERKELEY": colors[2],
             "FREDKIN": colors[2],
         }
+        _add_custom_box_colors(renderer.style.theme, circuit, fatqat_style, background)
         if "bgcolor" not in kwargs:
             renderer.style.bgcolor = background
         if "color" not in kwargs:
@@ -569,40 +599,20 @@ def _wire(ref: RegisterRef, index_map: dict) -> int:
     return index_map[(id(ref.register), ref.index)]
 
 
-def _expand_targets(targets: tuple) -> tuple[tuple[RegisterRef, ...], ...]:
-    """Expand a possibly-grouped target tuple into scalar operand tuples.
-
-    A fatqat operation may target a whole ``RegisterView`` (a broadcast group); a circuit diagram needs one gate per scalar operand, so a view target is expanded the same way the backend expands it for execution - via the library's own ``_view_members``, which defines the deterministic member order. The common case (all targets are plain refs) returns unchanged.
-    """
-    if not any(isinstance(target, RegisterView) for target in targets):
-        return (targets,)
-    members = tuple(
-        _view_members(target) if isinstance(target, RegisterView) else (target,)
-        for target in targets
-    )
-    # Arity 1: one gate per member. Arity >= 2: zip members position-wise (the
-    # views are guaranteed equal-length by the frontend that built the group).
-    if len(members) == 1:
-        return tuple((member,) for member in members[0])
-    return tuple(zip(*members))
-
-
-def to_qubit_circuit(program: Program, *, _barrier_markers: bool = False):
+def to_qutip_circuit(program: Program, *, _barrier_markers: bool = False):
     """Convert a program to a QuTiP-QIP circuit for drawing.
 
-    Quantum and classical slots become wires in register declaration order.
-    Native gates use QuTiP-QIP symbols; gates it cannot draw natively,
-    including custom and qudit operations, become boxes labeled with the
-    operation name. Measurements, reset, barriers, and classical conditions
-    are retained; a barrier appears as a box labeled ``barrier`` (fatqat's
-    own `fatqat.Program.draw` renders it as a dashed separator instead), and
-    a condition attached to a barrier is not depicted. Register dimensions
-    are not shown.
+    Use the returned circuit with QuTiP-QIP's drawing methods. Wires follow
+    register declaration order and do not show register dimensions. Operations
+    without a native drawing symbol, such as custom gates, appear as labeled
+    boxes. Barriers appear as boxes without any attached condition.
 
-    Use the returned circuit for drawing only. Placeholder gates for non-native operations cannot be simulated with QuTiP-QIP.
+    The returned circuit is for drawing only. QuTiP-QIP cannot execute the
+    placeholders used for operations it does not support.
+    The earlier name ``to_qubit_circuit`` is deprecated.
 
     Args:
-        program: Program to translate. Qudit registers are accepted, but their dimensions are not visible in the diagram.
+        program: Program to draw, including programs with qudit registers.
 
     Returns:
         A ``qutip_qip.circuit.QubitCircuit`` ready for QuTiP-QIP's drawing methods.
@@ -630,13 +640,12 @@ def to_qubit_circuit(program: Program, *, _barrier_markers: bool = False):
             raise UnsupportedOperationError(
                 "PulseOperation is not supported by circuit drawing"
             )
-        # Applied gate/reset/barrier - expand any grouped target first so each
-        # emitted element acts on scalar wires.
-        for operands in _expand_targets(step.targets):
+        # Applied gate/reset/barrier - split an operation on views into its
+        # elements so each acts on scalar wires with its own parameter values.
+        for element in step.elements():
             _add_operation(
                 circuit,
-                step,
-                operands,
+                element,
                 qubit_index,
                 clbit_index,
                 barrier_markers=_barrier_markers,
@@ -644,12 +653,20 @@ def to_qubit_circuit(program: Program, *, _barrier_markers: bool = False):
     return circuit
 
 
-def _add_operation(
-    circuit, step, operands, qubit_index, clbit_index, *, barrier_markers=False
-):
+def to_qubit_circuit(program: Program, *, _barrier_markers: bool = False):
+    """Deprecated. Use ``to_qutip_circuit()`` instead."""
+    warnings.warn(
+        "to_qubit_circuit() is deprecated; use to_qutip_circuit() instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return to_qutip_circuit(program, _barrier_markers=_barrier_markers)
+
+
+def _add_operation(circuit, step, qubit_index, clbit_index, *, barrier_markers=False):
     """Add one scalar operation occurrence to the QuTiP circuit."""
     operation = step.operation
-    wires = [_wire(ref, qubit_index) for ref in operands]
+    wires = [_wire(ref, qubit_index) for ref in step.targets]
 
     # Preserve both the controlled cbits and their exact predicate. Released
     # QuTiP stores these fields but needs the small renderer adapter above to
@@ -682,7 +699,7 @@ def _add_operation(
     # QuTiP-QIP has no barrier primitive. For fatqat's own renderers, add a
     # drawing-only box carrying a private style marker that the adapters
     # replace with a dashed vertical separator. Circuits handed to any other
-    # renderer (the public to_qubit_circuit contract, or a forwarded renderer
+    # renderer (the public to_qutip_circuit contract, or a forwarded renderer
     # name) get a plain box labeled "barrier" instead, so the private marker
     # label never leaks into user-visible output.
     if isinstance(operation, type(ops.Barrier)):
@@ -738,11 +755,13 @@ def _add_operation(
     # Any other operation - a user-defined custom gate, a gate QuTiP lacks
     # (e.g. Sdg or Tdg), or a qudit gate (Shift, Clock, Sum, ...) - is
     # drawn as a labeled box carrying its own name. This is what keeps drawing
-    # total: an unknown gate produces a named box instead of an error.
+    # total: an unknown gate produces a named box instead of an error. An
+    # operation without targets acts on the device as a whole, so its box
+    # spans every qubit wire.
     _add_box(
         circuit,
         operation.name,
-        wires,
+        wires or list(range(len(qubit_index))),
         classical_controls,
         arg_label=conditioned_label(operation.name),
         classical_control_value=classical_control_value,
@@ -767,7 +786,7 @@ def _draw_program(program: Program, renderer: str = "matplotlib", **kwargs: Any)
         or whatever QuTiP-QIP's ``draw`` returns for any other renderer.
     """
     if renderer in {"text", "matplotlib"}:
-        circuit = to_qubit_circuit(program, _barrier_markers=True)
+        circuit = to_qutip_circuit(program, _barrier_markers=True)
         if _gate_api() == _API_STRING:
             _adapt_legacy_condition_controls(circuit)
 
@@ -776,5 +795,5 @@ def _draw_program(program: Program, renderer: str = "matplotlib", **kwargs: Any)
         return _render_matplotlib(circuit, **kwargs)
 
     # Foreign renderers receive marker-free circuits; see _add_operation.
-    circuit = to_qubit_circuit(program)
+    circuit = to_qutip_circuit(program)
     return circuit.draw(renderer, **kwargs)

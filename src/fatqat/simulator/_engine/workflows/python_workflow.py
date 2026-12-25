@@ -1,8 +1,9 @@
 """Shared Python state and operator sequencing for matrix-family numerical runtimes.
 
 Functions receive explicit evolution state and execution data. Gates, channels,
-measurement, and reset use numerical functions carried by the Python execution. The engine owns initialization and export; workflows never
-inspect or convert quantum arrays. NumPy handles host randomness and results.
+measurement, and reset use numerical functions carried by the Python execution.
+The engine owns initialization and export. This workflow never inspects or
+converts quantum arrays. NumPy handles host randomness and results.
 """
 
 from __future__ import annotations
@@ -24,16 +25,14 @@ from ...._backends.steps import (
     ResetStep,
     ResolvedStep,
 )
-from ....result import _decode_engine_indices_to_clbit_rows, reduce_to_counts
 from ..._execution_contract import _RunContext
 from ...custom_operations import ExecutionContext
 from ..state import EvolutionState, QuantumDataT
 from ._reporting import (
     ERASURE_DIGIT,
-    _apply_measurement_reporting,
     _map_physical_digit,
     _report_digit,
-    _reporting_by_clbit,
+    _terminal_counts,
 )
 
 
@@ -41,8 +40,8 @@ from ._reporting import (
 class _MeasurementKernels(Generic[QuantumDataT]):
     """Runtime functions shared across evolutions, with no engine or state binding.
 
-    Projection returns native quantum storage; probabilities and sampled indices
-    are host data ready for Python control flow. The sampler consumes the supplied
+    Projection returns native quantum storage. The distribution is prepared
+    for the paired sampler (probabilities or a CDF). The sampler consumes the supplied
     generator, preserving each runtime's existing sampling algorithm and draws.
     ``shots=None`` requests one integer outcome; otherwise it returns an array.
     Compiled workflows call their kernels directly, without this Python bundle.
@@ -52,12 +51,13 @@ class _MeasurementKernels(Generic[QuantumDataT]):
     returns the measured subsystems' levels, one row per outcome.
     """
 
-    probabilities: Callable[[QuantumDataT], np.ndarray]
+    distribution: Callable[[QuantumDataT], np.ndarray]
     project: Callable[[QuantumDataT, int, Sequence[int], Sequence[int]], QuantumDataT]
     sample: Callable[[np.ndarray, np.random.Generator, int | None], int | np.ndarray]
     levels: Callable[[QuantumDataT, np.ndarray, Sequence[int]], np.ndarray] | None = (
         None
     )
+    consume_distribution: Callable[[QuantumDataT], np.ndarray] | None = None
 
 
 # Reset consumes randomness only for statevectors. The numerical function owns
@@ -103,10 +103,11 @@ def _sample_indices(
     shots: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Sample final outcomes without changing the quantum state."""
+    """Sample final outcomes when the caller no longer needs the state."""
     if kernels is None:
         raise NotImplementedError("operator execution has no basis-state distribution")
-    return kernels.sample(kernels.probabilities(state.quantum), rng, shots)
+    distribution = kernels.consume_distribution or kernels.distribution
+    return kernels.sample(distribution(state.quantum), rng, shots)
 
 
 def _collapse(
@@ -119,7 +120,7 @@ def _collapse(
     """Sample a physical outcome and replace the state with its projection."""
     if kernels is None:
         raise NotImplementedError("operator execution cannot represent a measurement")
-    index = int(kernels.sample(kernels.probabilities(state.quantum), rng, None))
+    index = int(kernels.sample(kernels.distribution(state.quantum), rng, None))
     state.quantum = kernels.project(state.quantum, index, indices, dims)
     return index
 
@@ -172,8 +173,6 @@ def _run_single_pass(
     state: EvolutionState[QuantumDataT],
     context: _RunContext,
     rng: np.random.Generator,
-    *,
-    state_requested: bool,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Evolve initialized storage once and return requested outcome counts.
 
@@ -182,7 +181,6 @@ def _run_single_pass(
     statevector semantics routes every plan bearing them to the dynamic
     path.
     """
-    classical = state.classical
     for step in execution.plan:
         if isinstance(step, ApplyMatrixStep):
             state.quantum = execution.apply_matrix(
@@ -199,7 +197,7 @@ def _run_single_pass(
 
     measurements = execution.deferred_measurements
     collapsed_index: int | None = None
-    if state_requested and measurements:
+    if context.request.final_state and measurements:
         collapsed_index = _collapse(
             state,
             execution.measurement,
@@ -216,34 +214,7 @@ def _run_single_pass(
         indices = np.array([collapsed_index], dtype=int)
     else:
         indices = _sample_indices(state, execution.measurement, context.shots, rng)
-    reporting = _reporting_by_clbit(execution.plan)
-    # Without readout confusion, shots with the same sampled index report the
-    # same digits, so decode each distinct index once. This is faster when
-    # outcomes repeat (many shots, few measured subsystems); when nearly every
-    # shot is unique it costs one extra sort. Confusion draws per shot.
-    index_counts = None
-    if all(confusion is None for _map, confusion in reporting.values()):
-        indices, index_counts = np.unique(indices, return_counts=True)
-    levels = execution.measurement.levels if execution.measurement else None
-    if levels is None or not measurements:
-        rows = _decode_engine_indices_to_clbit_rows(
-            indices, measurements, context.system_dims, context.n_clbits
-        )
-    else:
-        rows = np.zeros((len(indices), context.n_clbits), dtype=int)
-        measured = levels(state.quantum, indices, [q for q, _ in measurements])
-        # In program order, so a later write to a clbit replaces an earlier one.
-        for column, (_subsystem, clbit) in enumerate(measurements):
-            rows[:, clbit] = measured[:, column]
-    if classical.clbits is not None:
-        written = {clbit for _subsystem, clbit in measurements}
-        for clbit, digit in enumerate(classical.clbits):
-            if clbit not in written:
-                rows[:, clbit] = digit
-    _apply_measurement_reporting(rows, reporting, rng)
-    # Indices differing only in unmeasured subsystems report the same key;
-    # weighting by index counts merges them.
-    return reduce_to_counts(rows, index_counts)
+    return _terminal_counts(indices, execution, state, context, rng)
 
 
 def _run_one_shot(

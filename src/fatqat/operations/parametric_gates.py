@@ -71,7 +71,6 @@ class RX(Operation):
     theta: float | Parameter
     name: ClassVar[str] = "RX"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, theta=self.theta)
@@ -92,7 +91,6 @@ class RY(Operation):
     theta: float | Parameter
     name: ClassVar[str] = "RY"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, theta=self.theta)
@@ -114,7 +112,6 @@ class RZ(Operation):
     theta: float | Parameter
     name: ClassVar[str] = "RZ"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, theta=self.theta)
@@ -135,7 +132,6 @@ class Phase(Operation):
     theta: float | Parameter
     name: ClassVar[str] = "Phase"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, theta=self.theta)
@@ -167,7 +163,6 @@ class U(Operation):
     lam: float | Parameter
     name: ClassVar[str] = "U"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, theta=self.theta, phi=self.phi, lam=self.lam)
@@ -188,7 +183,6 @@ class U1(Operation):
     lam: float | Parameter
     name: ClassVar[str] = "U1"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, lam=self.lam)
@@ -211,7 +205,6 @@ class U2(Operation):
     lam: float | Parameter
     name: ClassVar[str] = "U2"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, phi=self.phi, lam=self.lam)
@@ -236,7 +229,6 @@ class U3(Operation):
     lam: float | Parameter
     name: ClassVar[str] = "U3"
     num_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, theta=self.theta, phi=self.phi, lam=self.lam)
@@ -257,7 +249,6 @@ class CPhase(Operation):
     theta: float | Parameter
     name: ClassVar[str] = "CPhase"
     num_subsystems: ClassVar[int] = 2
-    _accepts_views: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         _validate_angles(self, theta=self.theta)

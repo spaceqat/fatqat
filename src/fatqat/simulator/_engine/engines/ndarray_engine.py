@@ -9,23 +9,25 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from collections.abc import Callable, Sequence
-from copy import deepcopy
 
 import numpy as np
 
+from ...._backends.steps import ResolvedStep
+from ...._index_allocation import _radix_strides
 from ....observable import _Factors
+from ..._execution_contract import _RunContext, _SimulationConfig
 from .._execution_policy import _ExecutionPolicy as ExecutionPolicy
-from ..state import EvolutionState, _LoweredBasisState
-from ..numerics.numpy_kernels._measurement import _strides
+from ..state import EvolutionState, _LoweredBasisState, _copy_classical_state
+from ..workflows._sampling import _group_qubit_terms, _sample_qubit_terms
 from .base import MatrixEngine
 
 
 class _NdarrayEngine(MatrixEngine[np.ndarray]):
     """Initialization and expectation evaluation on owned ndarray state."""
 
-    # ``(state, terms, dims, strides) -> float``; each concrete engine binds the
-    # statevector or density-matrix kernel of its own runtime.
+    # Each concrete engine binds the kernels of its own runtime.
     _expectation_kernel: Callable[..., float]
+    _sample_qubit_moments: Callable[..., tuple[int, int]]
 
     def initialize(
         self,
@@ -45,8 +47,37 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
             operator or initial_state.quantum is not None
         ), "state methods start from a lowered basis state or an array"
         quantum = self._allocate(self._dims, initial_state.quantum)
-        classical = deepcopy(initial_state.classical)
+        classical = _copy_classical_state(initial_state.classical)
         self._evolution_state = EvolutionState(quantum, classical)
+
+    def sample_term_statistics(
+        self,
+        states: Sequence[EvolutionState[np.ndarray]],
+        terms: Sequence[tuple[_Factors, tuple[ResolvedStep, ...], _RunContext]],
+        simulation_config: _SimulationConfig,
+    ) -> list[list[tuple[int, int]]] | None:
+        """Reduce ideal qubit measurements directly from sampled basis indices."""
+        context = terms[0][2]
+        dims = context.system_dims
+        groups = _group_qubit_terms(terms, dims)
+        if groups is None:
+            return None
+        rotations = tuple(gate for group in groups for gate in group.rotations)
+        policy = self._select_policy(
+            rotations,
+            context=context,
+            simulation_config=simulation_config,
+            initial_state=states[0],
+        )
+        if policy.execution_path != "single_pass":
+            return None
+        payload = self.prepare_payload(
+            rotations, system_dims=dims, n_clbits=context.n_clbits, policy=policy
+        )
+        with self._execution_scope(policy):
+            return _sample_qubit_terms(
+                states, groups, context, payload, self._sample_qubit_moments
+            )
 
     def _expectation_values(
         self,
@@ -57,11 +88,16 @@ class _NdarrayEngine(MatrixEngine[np.ndarray]):
     ) -> tuple[float, ...]:
         kernel = self._expectation_kernel
         dims = tuple(self._dims)
-        strides = _strides(dims)  # the engine is little-endian
+        strides = _radix_strides(dims)
         values = []
+        # Related Hamiltonians often share terms. Lists of individual
+        # readouts usually have distinct factors and need no lookup table.
+        shared = None
+        if len(observables) > 1 and any(len(terms) > 1 for terms in observables):
+            shared = {}
         with self._execution_scope(policy):
             for terms in observables:
-                values.append(kernel(state, terms, dims, strides))
+                values.append(kernel(state, terms, dims, strides, shared))
         return tuple(values)
 
     @abstractmethod

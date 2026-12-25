@@ -17,6 +17,7 @@ from ...noise import (
     TransitionRelaxation,
 )
 from ...noise.lindblad import LindbladImplementationMap
+from ...operations import Reset
 from ...noise.transition_relaxation import transition_operator
 
 
@@ -127,6 +128,8 @@ def _lindblad_noise_rejection_reasons(
             )
         elif not background and not allow_operation_scoped:
             reason = "only background generators are supported"
+        elif operation is type(Reset):
+            reason = "a reset is instantaneous and has no pulse to act during"
         elif implementation_map.implementation_for(channel_type) is None:
             reason = "no registered Lindblad implementation"
 

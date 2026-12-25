@@ -1,5 +1,12 @@
 # Compare the same Program ideally and noisily
 
+Real quantum devices are affected by their environment, imperfect controls,
+and measurement errors. These effects can change the state or the recorded
+outcomes. An ideal simulation helps you understand the intended computation;
+adding a noise model lets you study how selected imperfections affect it and
+bring the simulation closer to the conditions of an implementation. Which
+effects it captures depends on the model and parameters you choose.
+
 Attach a [`NoiseModel`][fatqat.NoiseModel] to a simulator to study how errors
 affect your results. The model specifies which errors occur and where they
 apply; you can run the same [`Program`][fatqat.Program] with or without it.
@@ -18,10 +25,7 @@ Prepare a Bell pair and measure both qubits:
 >>> bell.add(ops.H, 0)
 >>> bell.add(ops.CX, (0, 1))
 >>> bell.measure_all()
->>> ideal_backend = fq.simulator.Simulator(
-...     method="density_matrix",
-...     runtime="numpy",
-... )
+>>> ideal_backend = fq.simulator.Simulator(method="density_matrix")
 >>> ideal_counts = ideal_backend.run(
 ...     bell,
 ...     shots=4_000,
@@ -62,7 +66,6 @@ Pass the noise model to another simulator:
 ... )
 >>> noisy_backend = fq.simulator.Simulator(
 ...     method="density_matrix",
-...     runtime="numpy",
 ...     noise=noise,
 ... )
 >>> noisy_counts = noisy_backend.run(
@@ -106,12 +109,8 @@ shifting the balance between `00` and `11`.
         )
     )
 
-    ideal_backend = fq.simulator.Simulator(
-        method="density_matrix", runtime="numpy"
-    )
-    noisy_backend = fq.simulator.Simulator(
-        method="density_matrix", runtime="numpy", noise=noise
-    )
+    ideal_backend = fq.simulator.Simulator(method="density_matrix")
+    noisy_backend = fq.simulator.Simulator(method="density_matrix", noise=noise)
     shots = 4_000
     run_options = {"shots": shots, "execution_config": {"seed": 7}}
     ideal = ideal_backend.run(bell, **run_options).result().get_counts()
@@ -162,6 +161,11 @@ noise trajectories, using less memory to represent the state. This is useful
 for larger circuits where storing a density matrix is too expensive. More
 shots improve the precision of the sampled distribution.
 
+For circuits with fewer than 10 qubits, such as this Bell pair, prefer the
+density matrix. Applying each channel once to a small density matrix is
+usually faster than sampling the many trajectories needed for the same
+precision.
+
 Both methods describe the same noise model and should give statistically
 consistent measurement frequencies. Use a density matrix when you need the
 noisy state or an expectation value without sampling noise trajectories.
@@ -173,9 +177,10 @@ noisy state or an expectation value without sampling noise trajectories.
 | Circuit simulator | finite probabilities and channels | at matched operation boundaries |
 | Physical emulator | rates and relaxation times | throughout elapsed Hamiltonian/Lindblad evolution |
 
-Circuit noise probabilities and continuous-time rates require different
-inputs; FatQat does not convert between them automatically. Move to
-[Hamiltonian-level emulation](hamiltonian-emulation.md) for pulse duration,
-idle evolution, leakage, or continuous-time noise. For supported combinations,
-selectors, and validation rules, see the [noise-backend-support](../api/noise/backend-support.md#noise-backend-support) table
-and [Noise model API](../api/noise/model.md).
+Use [Hamiltonian-level emulation](hamiltonian-emulation.md) to study how noise
+accumulates during pulses and idle periods. Start with the [pulse-emulator
+configuration example](../api/noise.md#during-pulse-evolution) for a rate-based
+model. The [backend support
+table](../api/noise/backend-support.md#noise-backend-support) lists available
+noise forms, and the [NoiseModel API](../api/noise/model.md) explains how to
+select operations and targets.

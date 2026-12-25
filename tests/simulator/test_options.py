@@ -99,10 +99,15 @@ def test_engine_support_validates_execution_controls(
     monkeypatch, request_kind, config, match
 ):
     backend = Simulator("SV", runtime="numpy")
+    capabilities = backend._engine.capabilities
     monkeypatch.setattr(
         backend._engine,
         "_capabilities",
-        replace(backend._engine.capabilities, supports_process_shots=False),
+        replace(
+            capabilities,
+            supports_process_shots=False,
+            kernels=replace(capabilities.kernels, supports_fusion=False),
+        ),
     )
     program = fq.Program(1)
     theta = fq.Parameter("theta")
@@ -241,7 +246,13 @@ def test_engine_quantum_support_controls_early_validation(monkeypatch, operation
             64, ResetStep((0,)), "numba_trajectories", id="repeated-trajectories"
         ),
         pytest.param(
-            64, LossStep((0,), p=0.1), "python", id="unsupported-step-fallback"
+            64, LossStep((0,), p=0.1), "numba_trajectories", id="carrier-loss"
+        ),
+        pytest.param(
+            64,
+            MeasurementStep((0,), (0,), reported_digit_maps=((1, 0),)),
+            "python",
+            id="unsupported-step-fallback",
         ),
     ],
 )

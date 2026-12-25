@@ -11,7 +11,6 @@ import numpy as np
 from ....._backends.steps import (
     ApplyChannelStep,
     ApplyMatrixStep,
-    BuiltinKernelKey,
     ResolvedStep,
 )
 from ._channel import _kraus_stack, _kraus_superop_kernel
@@ -19,102 +18,45 @@ from ._apply import (
     _DENSE,
     _DIAGONAL,
     _PERMUTATION,
+    _RUN_ORDER_MIN_SIZE,
     _classify_matrix,
     _reorder_permutation,
     _run_walk_order,
 )
-
-# Declared structure per canonical gate identity: the key-to-kernel table.
-# The numerical runtime owns these declarations; the key carries only identity.
-#
-# How kernel selection flows (one classifier, one kernel family):
-#   standard path   _apply_matrix_statevector calls _MatrixStructureCache.resolve.
-#                   A key declared _DENSE skips the scan; everything else takes ONE
-#                   `_classify_matrix` scan at plan preparation, cached per
-#                   step - never per application, never per shot.
-#   fallback path   _apply_unclassified_matrix handles bare Kraus matrices:
-#                   the same single
-#                   `_classify_matrix` scan, then the same resolved kernels.
-#   compiled path   _compile_dynamic_plan bakes each gate's resolved code into
-#                   the plan arrays, so the shots kernel never classifies.
-#
-# An entry may claim _DIAGONAL or _PERMUTATION only if that structure holds
-# for EVERY parameter value of the gate (RZ is diagonal for all theta); a
-# parametric gate whose structure varies claims _DENSE, which is always safe
-# (RX at theta=pi happens to be a permutation, but _DENSE stays correct).
-# The spec-vs-content test in test_kernel_dispatch.py enforces agreement
-# with `_classify_matrix` over the whole default map.
-_K = BuiltinKernelKey
-_KERNEL_SPECS: dict[BuiltinKernelKey, int] = {
-    # diagonal for every parameter value
-    _K.I: _DIAGONAL,
-    _K.Z: _DIAGONAL,
-    _K.S: _DIAGONAL,
-    _K.SDG: _DIAGONAL,
-    _K.T: _DIAGONAL,
-    _K.TDG: _DIAGONAL,
-    _K.CZ: _DIAGONAL,
-    _K.CS: _DIAGONAL,
-    _K.RZ: _DIAGONAL,
-    _K.PHASE: _DIAGONAL,
-    _K.U1: _DIAGONAL,
-    _K.CPHASE: _DIAGONAL,
-    _K.CLOCK: _DIAGONAL,
-    _K.CCLOCK: _DIAGONAL,
-    _K.SUBSPACE_RZ: _DIAGONAL,
-    _K.PHASE_SHIFTER: _DIAGONAL,
-    # exactly one nonzero per row, for every parameter value
-    _K.X: _PERMUTATION,
-    _K.Y: _PERMUTATION,
-    _K.CX: _PERMUTATION,
-    _K.CY: _PERMUTATION,
-    _K.SWAP: _PERMUTATION,
-    _K.ISWAP: _PERMUTATION,
-    _K.CCX: _PERMUTATION,
-    _K.CSWAP: _PERMUTATION,
-    _K.SHIFT: _PERMUTATION,
-    _K.SUM: _PERMUTATION,
-    _K.SWAP_LEVELS: _PERMUTATION,
-    # generically dense
-    _K.H: _DENSE,
-    _K.SX: _DENSE,
-    _K.RX: _DENSE,
-    _K.RY: _DENSE,
-    _K.U: _DENSE,
-    _K.U2: _DENSE,
-    _K.U3: _DENSE,
-    _K.FOURIER: _DENSE,
-    _K.FOURIERDG: _DENSE,
-    _K.SUBSPACE_RX: _DENSE,
-    _K.SUBSPACE_RY: _DENSE,
-    _K.BEAM_SPLITTER: _DENSE,
-}
+from .._gate_matrices import _KERNEL_SPECS
 
 
-def _prepared_permutation(
+def _prepared_operands(
     prepared: dict[int, tuple],
     step: ResolvedStep,
     layout: tuple,
+    code: int,
     columns: np.ndarray,
     values: np.ndarray,
 ) -> tuple[tuple, np.ndarray, np.ndarray]:
-    """Return a permutation's layout and operands with its run-walk row order.
+    """Prepare operands once per step and layout, pinning both objects.
 
-    A permutation whose rows are out of address order, and whose ranges can
-    take the run walk (`_run_walk_order`), gets relabelled offsets, columns,
-    and values; otherwise its own are returned. Cached in ``prepared`` per
-    step, pinning the step and the layout, so a new layout for the same step
-    is prepared again.
+    Permutations can visit rows in address order. Diagonal superoperators
+    use only offsets and factors, so unchanged rows can be omitted.
     """
     cached = prepared.get(id(step))
     if cached is not None and cached[0] is step and cached[1] is layout:
         return cached[2]
     offsets, _, _, num_cosets, n_chunks = layout
-    order = _run_walk_order(layout, num_cosets // max(1, n_chunks))
     operands = (layout, columns, values)
-    if order is not None:
-        offsets, columns, values = _reorder_permutation(order, offsets, columns, values)
-        operands = ((offsets, *layout[1:]), columns, values)
+    if code == _DIAGONAL:
+        # Equal ket and bra phases can leave scattered rows unchanged.
+        # Only filter exact ones. An identity retains the kernel's fast path.
+        active = (values != 1).nonzero()[0]
+        if 0 < active.size < values.size:
+            operands = ((offsets[active], *layout[1:]), columns, values[active])
+    else:
+        order = _run_walk_order(layout, num_cosets // max(1, n_chunks))
+        if order is not None:
+            offsets, columns, values = _reorder_permutation(
+                order, offsets, columns, values
+            )
+            operands = ((offsets, *layout[1:]), columns, values)
     prepared[id(step)] = (step, layout, operands)
     return operands
 
@@ -182,13 +124,13 @@ class _MatrixStructureCache:
         """Return a step's code with the layout and operands to apply it with.
 
         Adds the run walk's row order to a resolved permutation, once per step
-        and layout rather than per application (`_prepared_permutation`). Other
+        and layout rather than per application (`_prepared_operands`). Other
         structures are applied with the layout as it is.
         """
         code, columns, values = self.resolve(step)
         if code == _PERMUTATION:
-            layout, columns, values = _prepared_permutation(
-                self._prepared, step, layout, columns, values
+            layout, columns, values = _prepared_operands(
+                self._prepared, step, layout, code, columns, values
             )
         return code, layout, columns, values
 
@@ -199,7 +141,7 @@ class _SuperoperatorCache:
     Per-step resolutions (matrix/code/columns/values/sparse) are keyed by
     ``id(step)`` and pin the source step so recycled identities cannot alias.
     Resolutions depend only on frozen gate/channel payloads, not system dimensions;
-    `prepare` adds layout-dependent run-walk operands for permutations.
+    `prepare` also caches layout-dependent permutation and diagonal operands.
     Trajectory initialization deliberately keeps them so each shot reuses the
     once-per-plan construction and classification. Preparing the next payload
     prunes steps it no longer uses through ``retain``.
@@ -246,7 +188,12 @@ class _SuperoperatorCache:
             return cached[1]
         if isinstance(step, ApplyMatrixStep):
             m = np.ascontiguousarray(step.matrix, dtype=np.complex128)
-            superop = np.kron(m, m.conj())
+            # Interleave the ket and bra indices of these square gates to
+            # form kron(M, conj(M)) without the general np.kron setup.
+            size = m.shape[0] ** 2
+            superop = (m[:, None, :, None] * m.conj()[None, :, None, :]).reshape(
+                size, size
+            )
             declared_dense = _KERNEL_SPECS.get(step.kernel_key) == _DENSE
         else:
             superop = _kraus_superop_kernel(_kraus_stack(step.kraus_ops))
@@ -268,13 +215,17 @@ class _SuperoperatorCache:
     ) -> tuple[np.ndarray, int, tuple, np.ndarray, np.ndarray, tuple | None]:
         """Return a step's super-operator resolution with the layout to apply it.
 
-        Adds the run walk's row order to a permutation once per step and
-        layout, as `_MatrixStructureCache.prepare` does for gates.
+        Reorder permutations and omit unchanged rows of diagonal operators
+        once per step and layout. The original coset count stays valid.
         """
         superop, code, columns, values, sparse = self.resolve(step)
-        if code == _PERMUTATION:
-            layout, columns, values = _prepared_permutation(
-                self._prepared, step, layout, columns, values
+        # As for row reordering, allocating new offsets only pays off
+        # when the state is large enough.
+        if code == _PERMUTATION or (
+            code == _DIAGONAL and values.size * layout[3] >= _RUN_ORDER_MIN_SIZE
+        ):
+            layout, columns, values = _prepared_operands(
+                self._prepared, step, layout, code, columns, values
             )
         return superop, code, layout, columns, values, sparse
 
@@ -297,22 +248,18 @@ def _superop_csr(matrix: np.ndarray) -> tuple | None:
     # CSR stores only the local gate/channel super-operator. The evolving
     # density matrix or accumulated full-system super-operator stays dense;
     # these arrays let application kernels skip zeros in the local operation.
-    d = matrix.shape[0]
-    indptr = np.empty(d + 1, dtype=np.int64)
-    indices: list[int] = []
-    data: list[complex] = []
-    indptr[0] = 0
-    for r in range(d):
-        row = matrix[r]
-        for c in range(d):
-            if row[c] != 0.0:
-                indices.append(c)
-                data.append(complex(row[c]))
-        indptr[r + 1] = len(indices)
-    if len(indices) > _SPARSE_SUPEROP_FRACTION * d * d:
+    limit = _SPARSE_SUPEROP_FRACTION * matrix.size
+    # For a single qubit (4x4), finding the nonzeros costs less than a
+    # separate count. Avoid allocating dense coordinates for larger targets.
+    if matrix.size > 16 and np.count_nonzero(matrix) > limit:
         return None
+    rows, columns = matrix.nonzero()
+    if columns.size > limit:
+        return None
+    # nonzero() emits row-major coordinates, including for strided views.
+    indptr = rows.searchsorted(np.arange(matrix.shape[0] + 1))
     return (
-        indptr,
-        np.asarray(indices, dtype=np.int64),
-        np.asarray(data, dtype=np.complex128),
+        indptr.astype(np.int64, copy=False),
+        columns.astype(np.int64, copy=False),
+        matrix[rows, columns].astype(np.complex128, copy=False),
     )

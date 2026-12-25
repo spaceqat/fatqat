@@ -39,7 +39,6 @@ class PutGate(Operation):
 
     name: ClassVar[str] = "Put"
     num_subsystems: ClassVar[int | None] = None
-    _accepts_views: ClassVar[bool] = True
 
 
 Put = PutGate()

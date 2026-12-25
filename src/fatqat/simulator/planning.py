@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import fields, replace
+from dataclasses import replace
 from math import prod
 from typing import Any, cast
 
 import numpy as np
 
 from .._index_allocation import _ClassicalAllocation, _EngineAllocation
-from .._parameter_binding import _discover_parameters
+from .._parameter_binding import _has_parameters, _operation_field_names
 from ..errors import UnsupportedOperationError
 from ..implementation import MatrixImplementationMap
 from ..implementation.matrix_map import _build_matrix
@@ -168,7 +168,7 @@ def _lower_reset(
     engine_allocation: _EngineAllocation,
     classical_allocation: _ClassicalAllocation,
 ) -> ResetStep:
-    """Lower one ``Reset`` operation after admission rejected attached noise."""
+    """Lower one ``Reset`` operation; the caller lowers its attached noise."""
     return _lower_reset_boundary(
         step,
         resource_layout,
@@ -309,7 +309,7 @@ def _lower_gate(
                 condition=condition,
             )
         )
-    elif _discover_parameters((step,)):
+    elif _has_parameters(step.operation):
         steps.append(
             ApplyParametricMatrixStep(
                 operation=step.operation,
@@ -361,12 +361,9 @@ def _inject_parameter_values(
             replace(
                 step,
                 values=tuple(
-                    (field_info.name, columns[value])
-                    for field_info in fields(step.operation)
-                    if isinstance(
-                        (value := getattr(step.operation, field_info.name)),
-                        Parameter,
-                    )
+                    (name, columns[value])
+                    for name in _operation_field_names(step.operation)
+                    if isinstance((value := getattr(step.operation, name)), Parameter)
                 ),
             )
             if isinstance(step, ApplyParametricMatrixStep)

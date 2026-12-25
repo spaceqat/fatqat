@@ -252,6 +252,26 @@ def test_real_boundary_preserves_frame_ledger_for_later_drive(make_backend):
     assert np.allclose(boundary_state, continuous_state, atol=2e-7)
 
 
+def test_views_and_broadcast_match_the_loop_over_single_gates(make_backend):
+    backend = make_backend()
+    qubits = fq.QuantumRegister(2, name="q")
+    grouped = fq.Program([qubits])
+    grouped.add(ops.RZ(0.3), qubits[[0, 1]])
+    grouped.add(fq.broadcast(ops.RX, [0.7, 0.2]), qubits[[1, 0]])
+    loop = fq.Program([qubits])
+    loop.add(ops.RZ(0.3), qubits[0])
+    loop.add(ops.RZ(0.3), qubits[1])
+    loop.add(ops.RX(0.7), qubits[1])
+    loop.add(ops.RX(0.2), qubits[0])
+
+    def state(program):
+        config = {"counts": False, "final_state": True}
+        result = backend.run(program, result_config=config).result()
+        return result.get_density_matrix().full()
+
+    assert np.allclose(state(grouped), state(loop), atol=1e-12)
+
+
 def test_reset_and_both_guarded_boundary_outcomes_preserve_later_frame_use(
     make_backend,
 ):
@@ -440,3 +460,24 @@ def test_custom_cz_rule_executes_end_to_end_and_yields_a_valid_physical_state(
     density = result.get_density_matrix().full()
     assert np.isclose(np.trace(density).real, 1.0, atol=1e-6)
     assert np.allclose(density, density.conj().T, atol=1e-9)
+
+
+def test_statevector_entangled_reset_replays_per_shot(model):
+    backend = TransmonEmulator(model, method="statevector")
+    program = fq.Program(2, 1)
+    program.add(ops.RY(pi / 2), 0)
+    program.add(ops.RY(pi / 2), 1)
+    program.add(ops.CZ, (0, 1))
+    program.add(ops.Reset, 0)
+    program.add(ops.RY(-pi / 2), 1)
+    program.measure(1, 0)
+
+    counts = (
+        backend.run(program, shots=16, execution_config={"seed": 7})
+        .result()
+        .get_counts()
+    )
+
+    assert sum(counts.values()) == 16
+    assert counts.get("0", 0) > 0
+    assert counts.get("1", 0) > 0

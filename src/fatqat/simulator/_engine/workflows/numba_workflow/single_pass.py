@@ -10,6 +10,7 @@ parallel. Sampling stays with the Python single-pass workflow.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import cache
 from math import prod
 from typing import NamedTuple
 
@@ -19,13 +20,20 @@ from numba import njit, prange
 from ....._backends.steps import (
     ApplyMatrixStep,
     ApplyParametricMatrixStep,
+    BuiltinKernelKey,
     ResolvedStep,
 )
 from ...._execution_contract import _RunContext
 from .....parameters import Parameter
 from ...state import EvolutionState
-from ...numerics.numba_kernels._apply import _DIAGONAL
+from ...numerics._gate_matrices import _DENSE, _DIAGONAL, _KERNEL_SPECS
+from ...numerics.numba_kernels._expectation import (
+    _QubitObservables,
+    _contract_qubit_observables,
+    _pack_qubit_observables,
+)
 from ...numerics.numba_kernels._parametric import _FORMULAS, _fill_parametric_matrix
+from ...optimization.fusion import fuse_block
 from ..python_workflow import _PythonExecution
 from .trajectories import (
     _NumbaTrajectoryExecution,
@@ -34,21 +42,27 @@ from .trajectories import (
     _start_template,
 )
 
+# A parity phase assigns its two values to the equal and unequal bit pairs
+# of a new two-qubit diagonal. Positive strides scale an existing gate.
+_PARITY_PHASE = -1
+
 
 class _SVBatch(NamedTuple):
     """A packed plan plus the parametric gates the kernel fills per entry.
 
-    Per parametric gate: its gate-table index, formula, and for each formula
-    field either a column of ``values`` or, at ``-1``, a constant. An ordinary
-    plan has no parametric gates and one entry.
+    Each factor names its gate slot. Formulas read fields from columns of
+    ``values`` or constants. Negative formula ids select fixed matrices in
+    the same product, starting at ``-1`` for the first matrix.
     """
 
     packed: _NumbaTrajectoryExecution
     gate: np.ndarray
-    formula: np.ndarray
+    formula: np.ndarray  # negative ids select fixed qubit matrices
+    fixed: np.ndarray  # (fixed factors, 2, 2)
     column: np.ndarray  # (gates, 3) value-table column per field, -1 if constant
     constant: np.ndarray  # (gates, 3) value of each constant field
     levels: np.ndarray  # (gates, 2) subspace levels, (0, 1) otherwise
+    phase_stride: np.ndarray  # 0 for ordinary formulas, qubit stride or _PARITY_PHASE
     values: np.ndarray  # (entries, columns) parameter values, float64
 
 
@@ -64,20 +78,25 @@ def _placeholder_plan(
 ) -> tuple[ResolvedStep, ...]:
     """Stand in for each parametric gate with an identity matrix step.
 
-    The placeholder keeps the gate's targets, condition, and kernel key, so
-    planning and packing read it as the bound gate.
+    The same immutable placeholder can reserve several independent slots.
+    Each occurrence still gets its own formula fields and matrix storage.
     """
+
+    @cache
+    def placeholder(targets, condition, key):
+        return ApplyMatrixStep(
+            matrix=np.eye(prod(dims[i] for i in targets), dtype=complex),
+            target_indices=targets,
+            condition=condition,
+            kernel_key=key,
+        )
+
     return tuple(
         (
-            ApplyMatrixStep(
-                matrix=np.eye(
-                    prod(dims[i] for i in step.target_indices), dtype=complex
-                ),
-                target_indices=step.target_indices,
-                condition=step.condition,
-                kernel_key=step.implementation._kernel_key(
-                    step.operation, targets=step.targets
-                ),
+            placeholder(
+                step.target_indices,
+                step.condition,
+                step.implementation._kernel_key(step.operation, targets=step.targets),
             )
             if isinstance(step, ApplyParametricMatrixStep)
             else step
@@ -86,49 +105,133 @@ def _placeholder_plan(
     )
 
 
+def _formula_inputs(
+    step: ApplyParametricMatrixStep,
+    fields: tuple[str, ...],
+    columns: dict[int, int],
+    tables: list[np.ndarray],
+) -> tuple[list[int], list[float]]:
+    """Map each field to a shared value column or a constant."""
+    given = dict(step.values)
+    column, constant = [-1, -1, -1], [0.0, 0.0, 0.0]
+    for index, name in enumerate(fields):
+        value = getattr(step.operation, name)
+        if isinstance(value, Parameter):
+            if id(given[name]) not in columns:
+                columns[id(given[name])] = len(tables)
+                tables.append(given[name])
+            column[index] = columns[id(given[name])]
+        else:
+            constant[index] = float(value)
+    return column, constant
+
+
+def _phase_stride(
+    step: ApplyMatrixStep,
+    previous: ResolvedStep,
+    dims: tuple[int, ...],
+    resolve_structure: Callable[[ApplyMatrixStep], tuple],
+) -> int:
+    """Return the qubit stride if the phase can scale the previous gate's rows.
+
+    A diagonal gate after a phased permutation changes only the multiplier
+    of each output. Its physical offset identifies the qubit even when the
+    permutation kernel has reordered the local basis.
+    """
+    if (
+        step.matrix.shape[0] != 2
+        or _KERNEL_SPECS[step.kernel_key] != _DIAGONAL
+        or not isinstance(previous, ApplyMatrixStep)
+        or step.target_indices[0] not in previous.target_indices
+        or resolve_structure(previous)[0] == _DENSE
+    ):
+        return 0
+    return prod(dims[: step.target_indices[0]])
+
+
 def _pack_sv_batch(
     plan: Sequence[ResolvedStep],
     template: Sequence[ResolvedStep],
     dims: tuple[int, ...],
     build_apply_layout: Callable[[tuple[int, ...]], tuple],
     resolve_structure: Callable[[ApplyMatrixStep], tuple],
+    *,
+    blocks: Sequence[Sequence[int]] | None,
 ) -> _SVBatch:
     """Pack ``template``, ``plan``'s placeholder plan, once for the kernel.
 
-    The kernel overwrites each placeholder per entry from the injected value
-    columns of ``plan``'s parametric steps.
+    Each formula retains its own fields. Grouped formulas point to the same
+    packed matrix and the kernel composes them in order for each entry.
     """
+    assert len(plan) == len(template)
     rows: list[tuple] = []
     columns: dict[int, int] = {}
     tables: list[np.ndarray] = []
+    fixed: list[np.ndarray] = []
+    packed: list[ResolvedStep] = []
     gate = 0
-    for step, packed_step in zip(plan, template, strict=True):
-        if isinstance(step, ApplyParametricMatrixStep):
-            formula, fields = _FORMULAS[packed_step.kernel_key]
-            given = dict(step.values)
-            column, constant = [-1, -1, -1], [0.0, 0.0, 0.0]
-            for index, name in enumerate(fields):
-                value = getattr(step.operation, name)
-                if isinstance(value, Parameter):
-                    if id(given[name]) not in columns:
-                        columns[id(given[name])] = len(tables)
-                        tables.append(given[name])
-                    column[index] = columns[id(given[name])]
-                else:
-                    constant[index] = float(value)
+    groups = blocks if blocks is not None else ((i,) for i in range(len(plan)))
+    for group in groups:
+        first = group[0]
+        packed_step = template[first]
+        stride = 0
+        if (
+            blocks is not None
+            and packed
+            and len(group) == 1
+            and isinstance(plan[first], ApplyParametricMatrixStep)
+        ):
+            stride = _phase_stride(packed_step, packed[-1], dims, resolve_structure)
+        if len(group) > 1 and isinstance(plan[first], ApplyMatrixStep):
+            # A fixed prefix of two or more gates stays a reusable product.
+            if isinstance(plan[group[1]], ApplyMatrixStep):
+                packed.append(fuse_block(plan, group, dims))
+                gate += 1
+                continue
+            if plan[first].kernel_key is BuiltinKernelKey.CX:
+                # A CX pair restores the input bits. Keep the phase on their XOR.
+                assert len(group) == 3
+                stride = _PARITY_PHASE
+                packed_step = ApplyMatrixStep(
+                    matrix=np.eye(4, dtype=complex),
+                    target_indices=packed_step.target_indices,
+                )
+        for i in group:
+            step = plan[i]
+            if not isinstance(step, ApplyParametricMatrixStep):
+                if len(group) > 1 and stride != _PARITY_PHASE:
+                    # A fixed dense factor supplies a slot that stays valid
+                    # even when the other factors are all diagonal.
+                    assert isinstance(step, ApplyMatrixStep)
+                    fixed.append(step.matrix)
+                    rows.append((gate, -len(fixed), (-1,) * 3, (0.0,) * 3, (0, 1), 0))
+                    packed_step = step
+                continue
+            key = template[i].kernel_key
+            # A diagonal placeholder is valid only if all factors are diagonal.
+            if i != first and _KERNEL_SPECS[key] == _DENSE:
+                packed_step = template[i]
+            formula, fields = _FORMULAS[key]
+            column, constant = _formula_inputs(step, fields, columns, tables)
             levels = getattr(step.operation, "subspace", (0, 1))
-            rows.append((gate, formula, column, constant, levels))
+            slot = gate - 1 if stride > 0 else gate
+            rows.append((slot, formula, column, constant, levels, stride))
+        if stride > 0:
+            continue
+        packed.append(packed_step)
         if isinstance(packed_step, ApplyMatrixStep):
             gate += 1
     return _SVBatch(
         packed=_compile_dynamic_plan(
-            list(template), dims, build_apply_layout, resolve_structure
+            packed, dims, build_apply_layout, resolve_structure
         ),
         gate=np.array([row[0] for row in rows], dtype=np.int64),
         formula=np.array([row[1] for row in rows], dtype=np.int64),
+        fixed=np.asarray(fixed, dtype=np.complex128).reshape(-1, 2, 2),
         column=np.array([row[2] for row in rows], dtype=np.int64).reshape(-1, 3),
         constant=np.array([row[3] for row in rows], dtype=np.float64).reshape(-1, 3),
         levels=np.array([row[4] for row in rows], dtype=np.int64).reshape(-1, 2),
+        phase_stride=np.array([row[5] for row in rows], dtype=np.int64),
         values=(
             np.column_stack([np.asarray(t, dtype=np.float64) for t in tables])
             if tables
@@ -137,14 +240,18 @@ def _pack_sv_batch(
     )
 
 
+_NO_OBSERVABLES = _pack_qubit_observables((), ())
+
+
 def _evolve_sv_batch(
     batch: _SVBatch,
     entries: slice,
     context: _RunContext,
     *,
     initial_state: EvolutionState[np.ndarray],
-) -> np.ndarray:
-    """Return the final statevector of each entry in ``entries``, one per row.
+    observables: _QubitObservables = _NO_OBSERVABLES,
+) -> np.ndarray | list[np.ndarray]:
+    """Return one row of amplitudes or exact expectations per entry.
 
     Measurement steps are skipped: a single-pass plan defers them to sampling.
     """
@@ -153,22 +260,32 @@ def _evolve_sv_batch(
     start, custom_start, start_index = _start_template(
         initial_state, context.system_dims
     )
+    # Keep one compiled signature for both result types. Only the requested
+    # output has storage, so an exact sweep never allocates a batch of states.
+    values = batch.values[entries]
+    count = observables.offsets.size - 1
+    expectations = np.empty((len(values), count), dtype=np.float64)
     # Positions follow `_compile_dynamic_plan`'s ``plan_arrays`` order: the step
     # sequencer (0-1) and the gate table with its backing pools (6-17).
-    return _run_sv_batch(
+    states = _run_sv_batch(
         *arrays[0:2],
         *arrays[6:18],
         batch.gate,
         batch.formula,
+        batch.fixed,
         batch.column,
         batch.constant,
         batch.levels,
-        batch.values[entries],
+        batch.phase_stride,
+        values,
         start,
         state_size,
         custom_start,
         start_index,
+        observables,
+        expectations,
     )
+    return expectations if count else states
 
 
 @njit(cache=True, parallel=True)
@@ -189,52 +306,86 @@ def _run_sv_batch(
     comp_dim_flat,
     pg_gate,  # parametric gates: gate index, formula, and field sources
     pg_formula,
+    pg_fixed,
     pg_column,
     pg_constant,
     pg_levels,
+    pg_stride,
     values,  # (entries, columns) parameter values of these entries
     start,  # custom-state template; empty when a basis state is requested
     state_size,
     custom_start,
     start_index,  # basis state built when `custom_start` is false
-) -> np.ndarray:  # pragma: no cover - compiled by Numba
+    observables,
+    expectations,
+) -> list[np.ndarray]:  # pragma: no cover - compiled by Numba
     """Bind each entry's parametric gates, then evolve it; entries run in parallel.
 
-    Each entry fills its own copy of the matrix pool, plus the diagonal values
-    of gates declared diagonal for every parameter value, before applying the
-    packed gate sequence.
+    Each entry owns the matrix pool and row multipliers it fills. A phase
+    assigned to a previous gate scales its output rows directly.
     """
     n_entries = values.shape[0]
-    states = np.empty((n_entries, state_size), dtype=np.complex128)
+    # One owned output per row, so retaining one result cannot pin a chunk.
+    # Workers only read the list and each writes to a different array.
+    n_states = 0 if expectations.shape[1] else n_entries
+    states = [np.empty(state_size, dtype=np.complex128) for _ in range(n_states)]
     for entry in prange(n_entries):  # pylint: disable=not-an-iterable
         matrices = mat_flat.copy()
-        diagonals = val_flat.copy()
+        gate_values = val_flat.copy()
         args = np.empty(3, dtype=np.float64)
+        factor = np.empty((2, 2), dtype=np.complex128)
         for p in range(pg_gate.shape[0]):
             gate = pg_gate[p]
-            for f in range(3):
-                column = pg_column[p, f]
-                args[f] = values[entry, column] if column >= 0 else pg_constant[p, f]
             d = ap_dim[gate]
             first = ap_mat_ptr[gate]
             matrix = matrices[first : first + d * d].reshape(d, d)
-            _fill_parametric_matrix(
-                pg_formula[p],
-                args[0],
-                args[1],
-                args[2],
-                pg_levels[p, 0],
-                pg_levels[p, 1],
-                matrix,
-            )
+            compose = p > 0 and pg_gate[p - 1] == gate
+            stride = pg_stride[p]
+            output = factor if compose or stride else matrix
+            if pg_formula[p] < 0:
+                output[:, :] = pg_fixed[-pg_formula[p] - 1]
+            else:
+                for f in range(3):
+                    column = pg_column[p, f]
+                    args[f] = (
+                        values[entry, column] if column >= 0 else pg_constant[p, f]
+                    )
+                _fill_parametric_matrix(
+                    pg_formula[p],
+                    args[0],
+                    args[1],
+                    args[2],
+                    pg_levels[p, 0],
+                    pg_levels[p, 1],
+                    output,
+                )
+            if stride == _PARITY_PHASE:
+                offset = ap_off_ptr[gate]
+                gate_values[offset] = gate_values[offset + 3] = factor[0, 0]
+                gate_values[offset + 1] = gate_values[offset + 2] = factor[1, 1]
+                continue
+            if stride:
+                offset = ap_off_ptr[gate]
+                for r in range(offset, offset + d):
+                    digit = (off_flat[r] // stride) % 2
+                    gate_values[r] *= factor[digit, digit]
+                continue
+            if compose:
+                # Only qubit formulas share a slot. Update one column at a
+                # time so the next product can reuse the same matrix.
+                for c in range(2):
+                    x, y = matrix[0, c], matrix[1, c]
+                    matrix[0, c] = factor[0, 0] * x + factor[0, 1] * y
+                    matrix[1, c] = factor[1, 0] * x + factor[1, 1] * y
             if ap_code[gate] == _DIAGONAL:
                 offset = ap_off_ptr[gate]
                 for r in range(d):
-                    diagonals[offset + r] = matrix[r, r]
+                    gate_values[offset + r] = matrix[r, r]
+        state = states[entry] if n_states else np.empty(state_size, dtype=np.complex128)
         if custom_start:
-            state = start.copy()
+            state[:] = start
         else:
-            state = np.zeros(state_size, dtype=np.complex128)
+            state.fill(0j)
             state[start_index] = 1.0 + 0.0j
         for st in range(step_kind.shape[0]):
             if step_kind[st] == 0:
@@ -250,10 +401,11 @@ def _run_sv_batch(
                     matrices,
                     off_flat,
                     col_flat,
-                    diagonals,
+                    gate_values,
                     comp_stride_flat,
                     comp_dim_flat,
                     state_size,
                 )
-        states[entry] = state
+        if expectations.shape[1]:
+            _contract_qubit_observables(state, observables, expectations[entry])
     return states

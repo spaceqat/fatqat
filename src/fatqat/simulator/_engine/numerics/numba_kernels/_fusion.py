@@ -1,31 +1,9 @@
-"""Numerical gate/channel and operator fusion for Numba engines.
+"""Combine adjacent numerical payloads before packing a Numba operator plan.
 
-Two distinct passes are enabled by ``fusion=True``:
-
-* ``_fuse_gate_channels`` rewrites resolved steps: an unconditional gate and
-  immediately following unconditional channel on identical targets become one
-  channel. There is no whole-system size threshold for this pass.
-* ``_fuse_operator_payloads`` combines adjacent numerical operators, including
-  gates. Operator engines invoke it only above ``_MIN_SIZE_TO_FUSE``; its cost
-  and width limits then decide which neighbors to merge. CSR payloads are
-  barriers. This pass preserves order and does not commute operations.
-
-Usage by execution route (when fusion is enabled):
-
-    Runtime / representation     Workflow              Fusion passes
-    NumPy / all                  Python                Neither
-    Numba / statevector          Python or compiled SV Neither
-    Numba / density matrix       Python                Neither
-    Numba / unitary              Compiled operator     Operator payloads only
-    Numba / superoperator        Compiled operator     Both, in that order
-
-State-evolution fusion (SV and DM) is deferred to a future implementation.
-Process-based shots therefore perform no fusion in either parent or workers.
-
-For compiled superoperator execution, gate/channel fusion precedes construction
-of numerical payloads, then operator fusion precedes packing. Compiled unitary
-execution uses only the latter pass. Neither pass runs inside the execution loop
-or per shot. Compiled SV trajectories do not currently use either pass.
+The shared step planner has already handled gate/channel pairs. Here the
+operator engine sees actual matrix structure and row dimensions, including
+both halves of a superoperator. It can compose wide monomials without
+densifying them and leave sparse payloads intact.
 """
 
 from __future__ import annotations
@@ -37,48 +15,8 @@ from math import prod
 import numpy as np
 from numba import njit
 
-from ....._backends.steps import ApplyChannelStep, ApplyMatrixStep
+from .._gate_matrices import _embed_dense, _local_places
 from ._apply import _DENSE, _DIAGONAL, _PERMUTATION
-
-# --- gate/channel fusion ---
-
-
-def _fuse_gate_channels(plan: list) -> list:
-    """Merge each unconditional gate directly followed by an unconditional
-    channel on the same targets into the one channel it equals.
-
-    ``channel(gate(rho)) = sum_i K_i (M rho M^dagger) K_i^dagger =
-    sum_i (K_i M) rho (K_i M)^dagger`` is itself a Kraus channel, so the pair
-    collapses to a single `ApplyChannelStep` with operators ``{K_i M}`` - one
-    super-operator pass over ``vec(rho)`` instead of two. Only exact-adjacent,
-    identically-targeted, unconditional pairs merge; every other case is left
-    untouched. The composition is exact, so results match the two-pass form to
-    floating-point round-off (density-matrix reproducibility is allclose, not
-    bit-identical). Density-matrix only - a gate is deterministic there, so
-    folding it into the following channel never perturbs the RNG stream.
-    """
-    fused: list = []
-    i = 0
-    while i < len(plan):
-        step = plan[i]
-        nxt = plan[i + 1] if i + 1 < len(plan) else None
-        if (
-            isinstance(step, ApplyMatrixStep)
-            and step.condition is None
-            and isinstance(nxt, ApplyChannelStep)
-            and nxt.condition is None
-            and nxt.target_indices == step.target_indices
-        ):
-            merged = tuple(kraus @ step.matrix for kraus in nxt.kraus_ops)
-            fused.append(
-                ApplyChannelStep(kraus_ops=merged, target_indices=step.target_indices)
-            )
-            i += 2
-        else:
-            fused.append(step)
-            i += 1
-    return fused
-
 
 # --- operator fusion policy and state ---
 #
@@ -133,40 +71,6 @@ class _FusionBlock:
 
 
 # --- operator embedding and composition ---
-
-
-def _local_places(dims: Sequence[int]) -> list[int]:
-    """Mixed-radix place values with element 0 most significant."""
-    places = [1] * len(dims)
-    for i in range(len(dims) - 2, -1, -1):
-        places[i] = places[i + 1] * dims[i + 1]
-    return places
-
-
-def _embedding(
-    from_targets: tuple[int, ...], to_targets: tuple[int, ...], dims: Sequence[int]
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Index maps embedding a ``from_targets`` operator into ``to_targets``.
-
-    Returns ``(local, base, offsets)``: ``local[x]`` is the narrow row wide
-    index ``x`` selects, ``base[x]`` is ``x`` with the narrow digits cleared,
-    and ``offsets[r]`` is the wide offset of narrow index ``r``. Both index
-    spaces are most-significant-first in their own target order.
-    """
-    to_dims = [dims[t] for t in to_targets]
-    from_dims = [dims[t] for t in from_targets]
-    to_places = _local_places(to_dims)
-    from_places = _local_places(from_dims)
-    positions = [to_targets.index(t) for t in from_targets]
-
-    wide = np.arange(prod(to_dims), dtype=np.int64)
-    narrow = np.arange(prod(from_dims), dtype=np.int64)
-    local = np.zeros_like(wide)
-    offsets = np.zeros_like(narrow)
-    for i, position in enumerate(positions):
-        local += ((wide // to_places[position]) % to_dims[position]) * from_places[i]
-        offsets += ((narrow // from_places[i]) % from_dims[i]) * to_places[position]
-    return local, wide - offsets[local], offsets
 
 
 def _monomial_operand(
@@ -230,22 +134,6 @@ def _compose_monomials(
         out_columns[x] = y - b_offsets[row_b] + b_offsets[b_columns[row_b]]
         out_values[x] = s_values[row_s] * b_values[row_b]
     return out_columns, out_values
-
-
-def _embed_dense(
-    matrix: np.ndarray,
-    from_targets: tuple[int, ...],
-    to_targets: tuple[int, ...],
-    dims: Sequence[int],
-) -> np.ndarray:
-    """Widen a dense matrix onto ``to_targets``, tensoring identity onto the rest."""
-    local, base, offsets = _embedding(from_targets, to_targets, dims)
-    size = len(local)
-    out = np.zeros((size, size), dtype=np.complex128)
-    rows = np.arange(size, dtype=np.int64)
-    for column, offset in enumerate(offsets):
-        out[rows, base + offset] = matrix[local, column]
-    return out
 
 
 def _widen_dense(

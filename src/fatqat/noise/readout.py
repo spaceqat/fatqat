@@ -18,13 +18,15 @@ class ReadoutConfusion:
     ``[0, 1]``, and be column-stochastic: each fixed-true column must sum to 1
     within NumPy's default numerical tolerance.
 
-    FATQAT converts the input to float and stores its own read-only copy.
-    Changing the input array later has no effect. Instances compare and hash
-    by their stored matrix content.
+    FATQAT copies the input as floats, validates the column sums, then
+    normalizes each column before storing the read-only matrix. Changing the
+    input later has no effect. Instances compare and hash by the stored values.
 
     Confusion is applied after physical measurement. It changes the classical
     digit used for counts and feedforward, but not the true collapse outcome or
-    post-measurement quantum state. A backend checks the side length against
+    post-measurement quantum state. In a grouped measurement, reported digits
+    are sampled independently for each matching target/output pair, even when
+    a target appears more than once. A backend checks the side length against
     its reported classical digit dimension when a concrete measurement is
     prepared. In NoiseModel, readout confusion always applies at measurement.
 
@@ -50,7 +52,7 @@ class ReadoutConfusion:
         >>> noise.add(confusion)
 
     Attributes:
-        matrix: Read-only float copy of the input matrix.
+        matrix: Read-only float matrix with normalized columns.
     """
 
     matrix: np.ndarray
@@ -69,11 +71,15 @@ class ReadoutConfusion:
             raise ValueError("confusion matrix entries must be finite")
         if np.any(value < 0) or np.any(value > 1):
             raise ValueError("confusion matrix entries must be in [0, 1]")
-        if not np.allclose(value.sum(axis=0), 1.0):
+        totals = value.sum(axis=0)
+        if not np.allclose(totals, 1.0):
             raise ValueError(
                 "confusion matrix must be column-stochastic: each column "
                 "C[:, j] = P(report | true j) must sum to 1"
             )
+        # Sampling requires a tighter tolerance than input validation.
+        value /= totals
+        value[value == 0.0] = 0.0  # Equal zeros must hash to the same bytes.
         value.flags.writeable = False
         object.__setattr__(self, "matrix", value)
 

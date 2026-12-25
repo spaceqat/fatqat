@@ -9,7 +9,7 @@ batch entry. Every other step is shared by reference across entries.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -90,6 +90,13 @@ def _build_matrix_batch(
     return stack
 
 
+def _parameter_batch_size(steps: Collection[ApplyParametricMatrixStep]) -> int:
+    """Number of entries to bind on the host or inside a compiled workflow."""
+    if any(not step.values for step in steps):
+        raise RuntimeError("parameter values must be injected before binding")
+    return min((len(step.values[0][1]) for step in steps), default=1)
+
+
 def _bind_parameter_batch(
     plan: Sequence[ResolvedStep],
     system_dims: Sequence[int],
@@ -107,11 +114,7 @@ def _bind_parameter_batch(
         for index, step in enumerate(plan)
         if isinstance(step, ApplyParametricMatrixStep)
     }
-    if any(not step.values for step in parametric.values()):
-        raise RuntimeError("parameter values must be injected before binding")
-    batch_size = min(
-        (len(step.values[0][1]) for step in parametric.values()), default=1
-    )
+    batch_size = _parameter_batch_size(parametric.values())
     bound_steps: dict[int, deque[ApplyMatrixStep]] = {}
     for index, step in parametric.items():
         target_dims = tuple(system_dims[i] for i in step.target_indices)

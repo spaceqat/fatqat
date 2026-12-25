@@ -62,7 +62,6 @@ Semantics differences:
 from __future__ import annotations
 
 from collections.abc import Sequence
-from copy import deepcopy
 from functools import partial
 
 import numpy as np
@@ -70,6 +69,7 @@ import numpy as np
 from ..._execution_contract import (
     _RunContext,
     _SimulationConfig as SimulationConfig,
+    _GateFusionLimits,
     _KernelCapabilities,
     _EngineCapabilities,
     _QuantumCapabilities,
@@ -86,8 +86,9 @@ from ....observable import _Factors
 from ..numerics.numpy_kernels._expectation import (
     expectation_density_matrix,
     expectation_statevector,
+    sample_qubit_moments,
 )
-from ..state import EvolutionState, _LoweredBasisState
+from ..state import EvolutionState, _LoweredBasisState, _copy_classical_state
 from .base import MatrixEngine
 from .ndarray_engine import _NdarrayEngine
 from ..numerics.numpy_kernels._measurement import (
@@ -140,6 +141,7 @@ class NumpySVEngine(_NdarrayEngine):
     """State-vector engine: evolves ``|psi>`` as a flat little-endian array."""
 
     _expectation_kernel = staticmethod(expectation_statevector)
+    _sample_qubit_moments = staticmethod(sample_qubit_moments)
 
     _capabilities = _EngineCapabilities(
         quantum=_QuantumCapabilities(
@@ -147,7 +149,12 @@ class NumpySVEngine(_NdarrayEngine):
         ),
         trajectory=_TrajectoryCapabilities(classical_register=True, occupancy=True),
         kernels=_KernelCapabilities(
-            supports_kernel_threads=False, thread_capacity=1, supports_fusion=False
+            supports_kernel_threads=False,
+            thread_capacity=1,
+            supports_fusion=True,
+            gate_fusion=_GateFusionLimits(
+                min_size=2**16, max_dim=8, structure_aware=False
+            ),
         ),
         supports_process_shots=True,
     )
@@ -205,6 +212,7 @@ class NumpyDMEngine(_NdarrayEngine):
     """Density-matrix engine: evolves ``rho`` as a ``(size, size)`` matrix."""
 
     _expectation_kernel = staticmethod(expectation_density_matrix)
+    _sample_qubit_moments = staticmethod(sample_qubit_moments)
 
     _capabilities = _EngineCapabilities(
         quantum=_QuantumCapabilities(
@@ -212,7 +220,14 @@ class NumpyDMEngine(_NdarrayEngine):
         ),
         trajectory=_TrajectoryCapabilities(classical_register=True, occupancy=True),
         kernels=_KernelCapabilities(
-            supports_kernel_threads=False, thread_capacity=1, supports_fusion=False
+            supports_kernel_threads=False,
+            thread_capacity=1,
+            supports_fusion=True,
+            # Each gate contracts both sides of the density matrix. Below
+            # eight qubits, embedding a short chain can cost more than it saves.
+            gate_fusion=_GateFusionLimits(
+                min_size=2**8, max_dim=8, structure_aware=False
+            ),
         ),
         supports_process_shots=True,
     )
@@ -322,7 +337,7 @@ class NumpyFixedPhotonEngine(MatrixEngine[_FixedPhotonState]):
         else:
             quantum = _allocate_fixed_photon(self._dims, quantum)
         self._evolution_state = EvolutionState(
-            quantum, deepcopy(initial_state.classical)
+            quantum, _copy_classical_state(initial_state.classical)
         )
 
     def _expectation_values(

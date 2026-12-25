@@ -1,6 +1,7 @@
 ---
 title: "Build a Toffoli gate by borrowing a third level"
 description: "Use a qubit–qutrit–qubit register to construct Toffoli with three qubit–qutrit interactions, then verify its relative phases and return from the borrowed level."
+icon: material-gate-and
 figure_alts:
   - "One simulated input follows 110, 120, 121, and 111 at the input, controlled level exchange, target flip, and restoration checkpoints; the middle system's level-2 population is zero, one, one, and zero."
   - "Transition probabilities from eight logical inputs to all twelve output states: only 110 and 111 exchange places, and the four orange-outlined output rows with middle level 2 have zero population."
@@ -226,7 +227,7 @@ sampling uncertainty and need no random seed. We can use the same helper
 for the full gate or a prefix of its instructions.
 
 ```python
-state_backend = fq.simulator.Simulator(method="statevector", runtime="numpy")
+state_backend = fq.simulator.Simulator(method="statevector")
 
 
 def evolve(instructions, initial_state):
@@ -409,7 +410,7 @@ entries zero.
 
 ```python
 unitary = (
-    fq.simulator.Simulator(method="unitary", runtime="numpy")
+    fq.simulator.Simulator(method="unitary")
     .run(toffoli_program, result_config={"counts": False, "final_state": True})
     .result()
     .get_unitary()

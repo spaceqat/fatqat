@@ -1,13 +1,16 @@
 """Behavior of custom joint state implementations through public APIs."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pytest
 
 import fatqat as fq
 import fatqat.operations as ops
-from fatqat.errors import BackendValidationError, UnsupportedOperationError
+from fatqat.errors import (
+    BackendValidationError,
+    UnsupportedOperationError,
+)
 from fatqat.implementation import (
     CustomOperationImplementation,
     MatrixImplementationMap,
@@ -235,6 +238,35 @@ def test_custom_classical_state_is_copied_without_breaking_references(
     ).result().get_counts() == {"3": 4}
 
 
+@dataclass(frozen=True)
+class Tagged(ops.CustomOperation):
+    name = "Tagged"
+    num_subsystems = 1
+    tag: object
+
+
+@pytest.mark.parametrize("runtime", ["numpy", "numba"])
+def test_sweep_shares_a_custom_operation_without_parameters(runtime):
+    angle = fq.Parameter("angle")
+    atoms = fq.QuantumRegister(2, name="atoms")
+    program = fq.Program([atoms], 2)
+    program.add(Prepare(), atoms[[0, 1]])
+    program.add(ops.RY(angle), atoms[0])
+    program.measure(atoms[[0, 1]], (0, 1))
+    simulator = simulator_for(Prepare, PrepareImplementation(), runtime)
+    options = {"shots": 32, "execution_config": {"seed": 5}}
+    values = [0.0, 1.2, np.pi]
+
+    swept = simulator.run_sweep(program, {angle: values}, **options).result()
+
+    assert [result.get_counts() for result in swept] == [
+        simulator.run(program.assign_parameters({angle: value}), **options)
+        .result()
+        .get_counts()
+        for value in values
+    ]
+
+
 def test_registration_and_unsupported_execution_modes():
     implementations = MatrixImplementationMap()
     with pytest.raises(TypeError, match="CustomOperation"):
@@ -251,9 +283,8 @@ def test_registration_and_unsupported_execution_modes():
     simulator = simulator_for(Prepare, PrepareImplementation())
     angle = fq.Parameter("angle")
     sweep_program = fq.Program(1)
-    sweep_program.add(Prepare(), 0)
-    sweep_program.add(ops.RY(angle), 0)
-    with pytest.raises(UnsupportedOperationError, match="run_sweep.*custom operations"):
+    sweep_program.add(Tagged(angle), 0)
+    with pytest.raises(UnsupportedOperationError, match="run_sweep.*holds a parameter"):
         simulator.run_sweep(sweep_program, {angle: [0.0, 1.0]})
     with pytest.raises(UnsupportedOperationError, match="custom operations"):
         fq.Estimator(simulator).run(program, fq.Observable([("Z", 1.0)]), shots=0)
@@ -346,3 +377,23 @@ def test_run_rejects_invalid_initial_occupancy():
             program,
             initial_state=EvolutionState(classical=ClassicalState(occupied={4})),
         )
+
+
+def _prepared_program():
+    program = fq.Program(2, 1)
+    program.add(Prepare(), 0)
+    program.add(ops.RX(np.pi), 0)
+    program.add(ops.RX(np.pi), 1)
+    program.measure(0, 0)
+    return program
+
+
+def test_custom_operation_that_keeps_occupancy_off_runs_fused():
+    simulator = simulator_for(Prepare, IdentityImplementation())
+
+    fused = simulator.run(
+        _prepared_program(), shots=4, execution_config={"fusion": True}
+    ).result()
+    unfused = simulator.run(_prepared_program(), shots=4).result()
+
+    assert fused.get_counts() == unfused.get_counts() == {"1": 4}

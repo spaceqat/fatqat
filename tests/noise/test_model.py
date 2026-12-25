@@ -137,7 +137,7 @@ def test_background_scope_rejects_nonlocal_or_positional_forms(declaration, kwar
 
 @pytest.mark.parametrize(
     "operation",
-    [ops.Barrier, ops.Reset, ops.PulseOperation],
+    [ops.Barrier, ops.PulseOperation],
 )
 def test_operations_without_noise_boundaries_reject_atomically(operation):
     noise = NoiseModel()

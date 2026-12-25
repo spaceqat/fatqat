@@ -8,7 +8,8 @@ from math import sqrt
 import numpy as np
 from numba import njit
 
-from ._layouts import _build_measurement_layout
+from ._apply import _spread_base
+from ._layouts import _build_apply_layout, _build_measurement_layout
 
 # --- shared sampling ---
 
@@ -53,24 +54,21 @@ def _inverse_cdf_pick(
 
 
 @njit(cache=True)
-def _normalized_cdf(
-    probabilities: np.ndarray,
+def _cdf_inplace(
+    weights: np.ndarray, total: float
 ) -> np.ndarray:  # pragma: no cover - compiled by Numba
-    """Cumulative distribution normalized by its last element (``cdf /= cdf[-1]``).
+    """Turn a fresh weights buffer into a reusable cumulative distribution.
 
-    Built with the same sequential cumulative sum NumPy's ``cumsum`` uses, so a
-    ``searchsorted`` against it matches ``rng.choice``'s internal inverse-CDF.
+    Preserve both divisions for seeded sampling. Normalize each probability
+    before accumulating, then normalize the CDF by its final value.
     """
-    size = probabilities.shape[0]
-    cdf = np.empty(size, dtype=np.float64)
     running = 0.0
-    for i in range(size):
-        running += probabilities[i]
-        cdf[i] = running
-    last = cdf[size - 1]
-    for i in range(size):
-        cdf[i] = cdf[i] / last
-    return cdf
+    for i in range(weights.size):
+        running += weights[i] / total
+        weights[i] = running
+    for i in range(weights.size):
+        weights[i] /= running
+    return weights
 
 
 @njit(cache=True)
@@ -94,19 +92,10 @@ def _searchsorted_right(
 
 
 @njit(cache=True)
-def _sample_index_kernel(
-    probabilities: np.ndarray, u: float
-) -> int:  # pragma: no cover - compiled by Numba
-    """Draw one flat basis index from ``probabilities`` given uniform ``u``."""
-    return _searchsorted_right(_normalized_cdf(probabilities), u)
-
-
-@njit(cache=True)
 def _sample_indices_kernel(
-    probabilities: np.ndarray, uniforms: np.ndarray
+    cdf: np.ndarray, uniforms: np.ndarray
 ) -> np.ndarray:  # pragma: no cover - compiled by Numba
     """Draw one flat index per uniform in ``uniforms`` (built cdf reused)."""
-    cdf = _normalized_cdf(probabilities)
     out = np.empty(uniforms.shape[0], dtype=np.int64)
     for j in range(uniforms.shape[0]):
         out[j] = _searchsorted_right(cdf, uniforms[j])
@@ -117,25 +106,31 @@ def _sample_indices_kernel(
 
 
 @njit(cache=True)
-def _sv_probabilities_kernel(
+def _sv_cdf(
     state: np.ndarray,
+    probabilities: np.ndarray | None = None,
 ) -> np.ndarray:  # pragma: no cover - compiled by Numba
-    """Computational-basis probabilities of a flat statevector.
+    """Computational-basis CDF of a flat statevector.
 
     Mirrors ``np.abs(state) ** 2`` normalized by its sum: ``abs`` of a complex
     value is ``sqrt(re^2 + im^2)``, squared back to the Born probability.
     """
     size = state.shape[0]
-    probabilities = np.empty(size, dtype=np.float64)
+    if probabilities is None:
+        probabilities = np.empty(size, dtype=np.float64)
     total = 0.0
     for i in range(size):
         magnitude = abs(state[i])
         probabilities[i] = magnitude * magnitude
         total += probabilities[i]
-    if total > 0.0:
-        for i in range(size):
-            probabilities[i] = probabilities[i] / total
-    return probabilities
+    return _cdf_inplace(probabilities, total)
+
+
+def _consume_sv_cdf(state: np.ndarray) -> np.ndarray:
+    """Reuse a disposable ket for its terminal sampling distribution."""
+    # The forward pass reads complex element i before writing real element i,
+    # so the compact CDF never overwrites an unread amplitude.
+    return _sv_cdf(state, state.view(np.float64)[: state.size])
 
 
 @njit(cache=True)
@@ -188,7 +183,7 @@ def _sv_reset_kernel(
     The caller supplies one uniform draw. Direct digit shifts avoid constructing
     local shift matrices or routing reset through generic gate application.
     """
-    index = _sample_index_kernel(_sv_probabilities_kernel(state), u)
+    index = _searchsorted_right(_sv_cdf(state), u)
     state = _project_statevector_strided(state, reset_strides, reset_dims, index)
     for j in range(reset_strides.shape[0]):
         sub_stride = reset_strides[j]
@@ -210,10 +205,10 @@ def _sv_reset_kernel(
 
 
 @njit(cache=True)
-def _dm_probabilities_kernel(
+def _dm_cdf(
     rho: np.ndarray,
 ) -> np.ndarray:  # pragma: no cover - compiled by Numba
-    """Computational-basis probabilities from the diagonal of ``rho``.
+    """Computational-basis CDF from the diagonal of ``rho``.
 
     Mirrors ``clip(real(diag(rho)), 0, None)`` normalized by its sum: a valid
     density matrix has a real, non-negative diagonal, so tiny negative round-off
@@ -227,10 +222,7 @@ def _dm_probabilities_kernel(
         value = max(value, 0.0)
         probabilities[i] = value
         total += value
-    if total > 0.0:
-        for i in range(size):
-            probabilities[i] = probabilities[i] / total
-    return probabilities
+    return _cdf_inplace(probabilities, total)
 
 
 @njit(cache=True)
@@ -279,6 +271,32 @@ def _project_density_matrix_strided(
     return out
 
 
+@njit(cache=True)
+def _dm_reset_kernel(
+    rho: np.ndarray,
+    offsets: np.ndarray,
+    comp_strides: np.ndarray,
+    comp_dims: np.ndarray,
+    count: int,
+) -> np.ndarray:
+    """Trace equal target digits and write the surviving block at target zero."""
+    bases = np.empty(count, dtype=np.int64)
+    digits = np.empty_like(comp_dims)
+    for i in range(count):
+        bases[i] = _spread_base(i, comp_strides, comp_dims, digits)
+
+    out = np.zeros_like(rho)
+    for row in bases:
+        for col in bases:
+            # The first offset is zero. Each other offset adds one trace branch.
+            value = rho[row, col]
+            for k in range(1, len(offsets)):
+                offset = offsets[k]
+                value += rho[row + offset, col + offset]
+            out[row, col] = value
+    return out
+
+
 # --- Runtime-facing measurement functions ---
 
 
@@ -301,12 +319,12 @@ def _project_density_matrix(
 
 
 def _sample_basis_indices(
-    probabilities: np.ndarray, rng: np.random.Generator, shots: int | None
+    cdf: np.ndarray, rng: np.random.Generator, shots: int | None
 ) -> int | np.ndarray:
-    """Draw uniforms from the workflow's stream and invert their CDF in Numba."""
+    """Draw uniforms from the workflow's stream and invert the CDF in Numba."""
     if shots is None:
-        return int(_sample_index_kernel(probabilities, float(rng.random())))
-    return _sample_indices_kernel(probabilities, rng.random(shots))
+        return int(_searchsorted_right(cdf, float(rng.random())))
+    return _sample_indices_kernel(cdf, rng.random(shots))
 
 
 def _reset_statevector(
@@ -321,3 +339,15 @@ def _reset_statevector(
     return _sv_reset_kernel(
         np.ascontiguousarray(state), strides, measured_dims, float(rng.random())
     )
+
+
+def _reset_density_matrix(
+    rho: np.ndarray,
+    indices: Sequence[int],
+    dims: Sequence[int],
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
+    """Reset deterministically using the physical layout on both matrix axes."""
+    assert len(indices) >= 1, "reset_subsystems requires at least one index"
+    offsets, strides, sizes, count, _ = _build_apply_layout(dims, indices)
+    return _dm_reset_kernel(rho, offsets, strides, sizes, count)

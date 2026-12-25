@@ -7,7 +7,7 @@ from typing import Any, overload
 
 from ..errors import BackendValidationError
 from ..implementation.base_map import _resolve_operation_class
-from ..operations import Barrier, Operation, Put, Reset
+from ..operations import Barrier, Operation, Put
 from ..program import Program
 from ..registers import QuantumRegister, RegisterRef, RegisterView
 from ..resource_layout import DeviceOperand, ResourceLayout
@@ -56,7 +56,8 @@ class NoiseModel:
     accumulate. Different noise types combine, while overlapping rules of the
     same concrete type are rejected. `TransitionRelaxation` is the one
     exception because separate declarations represent separate finite channel
-    applications or Lindblad jump operators.
+    applications or Lindblad jump operators. A built-in backend copies the
+    registrations at construction.
 
     Operation matching uses the exact concrete class. Parameters on an
     operation instance do not narrow the match, and a base class does not
@@ -134,8 +135,9 @@ class NoiseModel:
                 ``operation=ops.RX`` but subclasses do not. Omit this argument,
                 or pass ``None``, for background scope. ``ReadoutConfusion``
                 must omit the keyword entirely, including an explicit ``None``.
-                ``Barrier``, ``Reset``, and direct-control operations have no
-                attachable boundary; ``Put`` accepts only ``Loss``.
+                ``Barrier`` and direct-control operations have no
+                attachable boundary; ``Put`` accepts only ``Loss``. Noise on
+                ``Reset`` acts on the reset subsystems after the reset.
             targets: Operands where the noise applies:
 
                 * For operation noise, ``None`` means every operation of the
@@ -185,6 +187,9 @@ class NoiseModel:
             matches is a no-op.
 
             Rules of the same type may use disjoint targets or positions.
+            Background and operation rules are separate scopes. Matching
+            channels on a simulator are applied in registration order. Matching
+            Lindblad operators act together on an emulator during the pulse.
             Universal and targeted readout rules cannot coexist, and at most
             one confusion matrix may apply to a measured operand.
 
@@ -420,8 +425,6 @@ def _normalize_noise_operation(value: object) -> type[Operation]:
         )
     if op_cls is type(Barrier):
         raise ValueError("Barrier is a compiler marker with no noise boundary")
-    if op_cls is type(Reset):
-        raise ValueError("Reset has no attached-noise realization")
     return op_cls
 
 

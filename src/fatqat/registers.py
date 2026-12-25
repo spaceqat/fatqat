@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Mapping
+from typing import Any, ClassVar, Iterator, Mapping, NoReturn
+
+import numpy as np
 
 
 @dataclass(frozen=True, eq=False)
@@ -12,7 +14,8 @@ class Register:
 
     Use `QuantumRegister` or `ClassicalRegister` for registers passed to a
     `Program`; a plain `Register` does not identify either resource kind.
-    Indexing creates an immutable `RegisterRef`.
+    Indexing with one integer creates an immutable `RegisterRef`; indexing
+    with several indices creates a `RegisterView`.
 
     Names are labels and need not be unique. Two separately constructed
     registers are distinct even if their fields match, so keep and index the
@@ -70,22 +73,49 @@ class Register:
         # value object.
         object.__setattr__(self, "metadata", dict(self.metadata))
 
-    def __getitem__(self, index: int) -> "RegisterRef":
-        """Return a reference to one slot in this register.
+    def __getitem__(self, index: Any) -> "RegisterRef | RegisterView":
+        """Return a reference to one slot, or a view of several slots.
 
-        Each call creates an equal immutable reference for the same register
-        object and index. Python-style negative indexing is not supported.
+        One integer returns a `RegisterRef`; each call creates an equal
+        immutable reference for the same register object and index. A
+        selection of several indices returns a `RegisterView` whose members
+        are the selected slots in order. A view of one slot, such as
+        ``reg[[3]]``, is still a view. On a `GridRegister` the indices are
+        flat indices.
 
         Args:
-            index: Zero-based slot index. Must be an integer, not ``bool``.
+            index: One of:
+
+                - ``int``: One zero-based slot index, not ``bool``. Negative
+                  indexing is not supported.
+                - ``slice``: Python slice rules apply, including open ends,
+                  negative bounds, and a step.
+                - ``range`` or ``list`` of ``int``: Slot indices in the order
+                  given.
+                - ``list`` of ``bool``: A mask with one entry per slot; the
+                  selected slots are in increasing order.
+                - One-dimensional NumPy array of integers or booleans: As the
+                  corresponding list.
 
         Returns:
-            A `RegisterRef` pointing at this register and index.
+            A `RegisterRef` for an integer, otherwise a `RegisterView`.
 
         Raises:
-            TypeError: If ``index`` is not an integer.
-            IndexError: If ``index`` is outside ``0 <= index < size``.
+            TypeError: If ``index`` is a tuple or another unsupported type,
+                a selected index is not an integer, a list mixes booleans and
+                integers, or an array has another data type.
+            IndexError: If an integer index is outside ``0 <= index < size``.
+            ValueError: If a selection is empty, repeats an index, or is a
+                mask of the wrong length, or an array is not one-dimensional.
         """
+        if isinstance(index, (slice, range, list, np.ndarray)):
+            indices = _selected_indices(index, self.size)
+            return RegisterView(register=self, selector=IndexSelector(indices))
+        if isinstance(index, tuple):
+            # Reserved for one index per axis on a register of higher rank.
+            raise TypeError(
+                "a tuple is not a register index; use a list to select several slots"
+            )
         if not isinstance(index, int) or isinstance(index, bool):
             raise TypeError(f"register index must be int, got {type(index)!r}")
         if not 0 <= index < self.size:
@@ -107,6 +137,10 @@ class QuantumRegister(Register):
     Individual operations and backends may support only a subset of valid
     register dimensions.
 
+    Index the register with one integer to get a `RegisterRef` for one slot,
+    or with a slice, a list, or a mask to get a `RegisterView` of several
+    slots.
+
     Args:
         size: Positive number of quantum slots. Must be an integer, not
             ``bool``.
@@ -120,6 +154,14 @@ class QuantumRegister(Register):
         TypeError: If ``size`` or ``dim`` is not an integer, or ``metadata``
             cannot be copied into a dictionary.
         ValueError: If ``size`` is not positive or ``dim`` is less than ``2``.
+
+    Examples:
+        >>> import fatqat as fq
+        >>> atoms = fq.QuantumRegister(6, name="atoms")
+        >>> [ref.index for ref in atoms[1::2]]
+        [1, 3, 5]
+        >>> [ref.index for ref in atoms[[4, 0, 2]]]
+        [4, 0, 2]
     """
 
     def all(self) -> "RegisterView":
@@ -130,6 +172,9 @@ class QuantumRegister(Register):
 @dataclass(frozen=True, eq=False)
 class ModeRegister(QuantumRegister):
     """Register of optical modes.
+
+    Call ``ModeRegister(size, name=None, metadata=...)``. Omit ``metadata``
+    to start with an empty dictionary. The constructor does not take ``dim``.
 
     Each slot is one mode, and its level is the number of photons in it. A
     mode can hold any number of photons, so ``dim`` is ``None``; the
@@ -165,7 +210,9 @@ class ClassicalRegister(Register):
     """Fixed-size register for measurement results and conditions.
 
     A slot stores a digit from ``0`` through ``dim - 1``. Measuring a quantum
-    slot into a classical slot requires equal dimensions.
+    slot into a classical slot requires equal dimensions. Indexing with
+    several indices, such as ``bits[0:2]``, gives a `RegisterView` for the
+    outputs of `fatqat.Program.measure`.
 
     Args:
         size: Positive number of classical slots. Must be an integer, not
@@ -186,6 +233,9 @@ class ClassicalRegister(Register):
 @dataclass(frozen=True, eq=False)
 class CountRegister(ClassicalRegister):
     """Register for photon counts.
+
+    Call ``CountRegister(size, name=None, metadata=...)``. Omit ``metadata``
+    to start with an empty dictionary. The constructor does not take ``dim``.
 
     Measuring a `ModeRegister` slot writes its photon count here, from ``0``
     up to the run's cutoff, so ``dim`` is ``None``. Modes measure only into
@@ -214,6 +264,10 @@ class RegisterRef:
     Obtain refs by indexing a register, which checks the index and rejects
     negative indexing. Direct construction is unsupported. Refs from different
     register objects remain distinct and can be used as dictionary keys.
+
+    Attributes:
+        register: The register that owns this member.
+        index: The member's zero-based index in that register.
     """
 
     register: Register
@@ -260,8 +314,28 @@ def _validate_range(value: Any, limit: int, label: str) -> tuple[int, int]:
     return start, stop
 
 
+class Selector:
+    """Base of the immutable values that say which members a view selects.
+
+    Each kind gives the flat indices of its members with ``indices``. A view
+    takes its length, its members, and its equality from these indices, so
+    every kind of view behaves the same.
+    """
+
+    def indices(self, register: Register) -> np.ndarray:
+        """Return the flat indices selected in ``register``, in member order.
+
+        Args:
+            register: The register of the view.
+
+        Returns:
+            A one-dimensional integer array.
+        """
+        raise NotImplementedError
+
+
 @dataclass(frozen=True)
-class AllSelector:
+class AllSelector(Selector):
     """Immutable value selecting every member of a quantum register.
 
     Normally created by ``QuantumRegister.all`` rather than directly. Members
@@ -269,10 +343,13 @@ class AllSelector:
     ``GridRegister``.
     """
 
+    def indices(self, register: Register) -> np.ndarray:
+        return np.arange(register.size, dtype=np.intp)
+
 
 @dataclass(frozen=True)
-class RowSelector:
-    """Immutable value selecting one row in increasing column order.
+class RowSelector(Selector):
+    """Immutable value selecting one row of a grid in increasing column order.
 
     Args:
         row: Zero-based row index.
@@ -280,10 +357,13 @@ class RowSelector:
 
     row: int
 
+    def indices(self, register: Register) -> np.ndarray:
+        return self.row * register.cols + np.arange(register.cols, dtype=np.intp)
+
 
 @dataclass(frozen=True)
-class ColumnSelector:
-    """Immutable value selecting one column in increasing row order.
+class ColumnSelector(Selector):
+    """Immutable value selecting one column of a grid in increasing row order.
 
     Args:
         col: Zero-based column index.
@@ -291,9 +371,12 @@ class ColumnSelector:
 
     col: int
 
+    def indices(self, register: Register) -> np.ndarray:
+        return np.arange(register.rows, dtype=np.intp) * register.cols + self.col
+
 
 @dataclass(frozen=True)
-class BlockSelector:
+class BlockSelector(Selector):
     """Immutable value selecting a rectangular sub-block of a grid.
 
     Members are in row-major order inside the selected rectangle. Ranges are
@@ -307,8 +390,112 @@ class BlockSelector:
     rows: tuple[int, int]
     cols: tuple[int, int]
 
+    def indices(self, register: Register) -> np.ndarray:
+        rows = np.arange(*self.rows, dtype=np.intp)[:, np.newaxis]
+        return (rows * register.cols + np.arange(*self.cols, dtype=np.intp)).ravel()
 
-Selector = AllSelector | RowSelector | ColumnSelector | BlockSelector
+
+@dataclass(frozen=True, eq=False)
+class IndexSelector(Selector):
+    """Immutable value selecting members by flat index, in the order given.
+
+    Normally created by indexing a register with a slice, a list, a
+    ``range``, or an array rather than directly. Selectors compare and hash
+    by their indices.
+
+    Args:
+        indices: Distinct zero-based flat indices in member order, as a
+            read-only one-dimensional NumPy integer array.
+    """
+
+    selected: np.ndarray
+
+    def indices(self, register: Register) -> np.ndarray:
+        return self.selected
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IndexSelector):
+            return NotImplemented
+        return np.array_equal(self.selected, other.selected)
+
+    def __hash__(self) -> int:
+        return hash(self.selected.tobytes())
+
+
+def _selected_indices(index: Any, size: int) -> np.ndarray:
+    """Return the flat indices chosen by a slice, range, list, or array.
+
+    The result is a read-only integer array. Valid selections are checked on
+    the whole array; an invalid one is reported by `_raise_for_invalid_items`.
+    """
+    if isinstance(index, slice):
+        indices = np.arange(size)[index]
+    elif isinstance(index, range):
+        indices = np.arange(index.start, index.stop, index.step)
+    elif isinstance(index, np.ndarray):
+        if index.ndim != 1:
+            raise ValueError(
+                f"an index array must be one-dimensional, got shape {index.shape}"
+            )
+        if index.dtype.kind not in "biu":
+            raise TypeError(
+                f"an index array must hold integers or booleans, got {index.dtype}"
+            )
+        indices = index
+    elif index and all(isinstance(item, (bool, np.bool_)) for item in index):
+        indices = np.array(index, dtype=bool)
+    elif all(_is_index(item) for item in index):
+        try:
+            indices = np.array(index, dtype=np.intp)
+        except OverflowError:
+            _raise_for_invalid_items(index, size)
+    else:
+        _raise_for_invalid_items(index, size)
+    if indices.size and indices.dtype == bool:
+        if len(indices) != size:
+            raise ValueError(
+                f"a boolean mask must have one entry per slot ({size}), "
+                f"got {len(indices)}"
+            )
+        indices = np.flatnonzero(indices)
+    if not indices.size:
+        raise ValueError("a register selection must select at least one slot")
+    if indices.min() < 0 or indices.max() >= size or _has_repeats(indices, size):
+        _raise_for_invalid_items(indices.tolist(), size)
+    indices = indices.astype(np.intp)
+    indices.flags.writeable = False
+    return indices
+
+
+def _has_repeats(indices: np.ndarray, size: int) -> bool:
+    """Return whether any of ``indices``, all in ``range(size)``, repeats."""
+    selected = np.zeros(size, dtype=bool)
+    selected[indices] = True
+    return np.count_nonzero(selected) != indices.size
+
+
+def _is_index(item: Any) -> bool:
+    """Return whether ``item`` is a Python or NumPy integer and not a boolean."""
+    return isinstance(item, (int, np.integer)) and not isinstance(item, bool)
+
+
+def _raise_for_invalid_items(items: Any, size: int) -> NoReturn:
+    """Raise the error for the first invalid item of a selection, in order."""
+    seen: set[int] = set()
+    for item in items:
+        if isinstance(item, (bool, np.bool_)):
+            raise TypeError("a register selection cannot mix booleans and integers")
+        if not _is_index(item):
+            raise TypeError(f"register index must be int, got {type(item)!r}")
+        if not 0 <= item < size:
+            raise IndexError(
+                f"register index {item} out of range for size {size} "
+                "(negative indexing is not supported)"
+            )
+        if item in seen:
+            raise ValueError(f"register index {item} is selected more than once")
+        seen.add(item)
+    raise AssertionError("no invalid item in the selection")  # pragma: no cover
 
 
 @dataclass(frozen=True, eq=False, init=False)
@@ -443,119 +630,73 @@ class GridRegister(QuantumRegister):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class RegisterView:
-    """Immutable, hashable target selecting members of one quantum register.
+    """Immutable, hashable selection of members of one register.
 
-    Obtain a full-register view from `QuantumRegister.all`; grid registers also
-    provide `GridRegister.row`, `GridRegister.column`, and `GridRegister.block`.
-    Direct construction is unsupported. Views compare and hash by their
-    register and selection.
+    Obtain a view by indexing a register with several indices, such
+    as ``reg[0:4]`` or ``reg[[3, 1]]``, or from `QuantumRegister.all`; grid
+    registers also provide `GridRegister.row`, `GridRegister.column`, and
+    `GridRegister.block`. Direct construction is unsupported. Views compare
+    and hash by their register and their members: two views of one register
+    are equal when they select the same slots in the same order, however
+    each was made. A view from a helper such as ``all()`` or ``row()``
+    computes its indices when they are needed.
 
-    Every built-in unitary gate accepts views. A unary gate acts once on each
-    selected member. A multi-target gate zips corresponding members from one
-    compatible view per operand. `fatqat.operations.Put` accepts one view as
-    its complete target collection.
+    ``len(view)`` is the number of members, and iterating over a view gives
+    its members as `RegisterRef` values in order.
+
+    A unary operation acts once on each member. A multi-target operation
+    takes one view per operand and acts on the members at each position
+    together. An operation with a variable number of targets, such as
+    `fatqat.operations.Put`, takes one view as its complete target
+    collection.
 
     `Program.add` requires the view's register to be one of the program's
-    quantum registers. Paired views must have the same kind of selection and
-    cardinality; selections on the same register must not overlap. Invalid
+    quantum registers. Views used together in one operation must have the
+    same length, and no member may appear more than once across them. Invalid
     combinations raise `ValueError` when the operation is added.
+    `Program.measure` accepts a view as its targets or its outputs; a view of
+    a classical register is accepted nowhere else.
 
-    Member order is deterministic: ``all()`` uses increasing flat-index order,
-    ``block()`` uses row-major order, ``row()`` uses increasing column order,
-    and ``column()`` uses increasing row order.
+    Member order is deterministic: a list, ``range``, or slice keeps its own
+    order, a mask selects in increasing order, ``all()`` uses increasing
+    flat-index order, ``block()`` uses row-major order, ``row()`` uses
+    increasing column order, and ``column()`` uses increasing row order.
 
     """
 
-    register: QuantumRegister
+    register: Register
     selector: Selector
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, RegisterView):
+            return NotImplemented
+        if self.register != other.register:
+            return False
+        # Equal selectors need no indices; other kinds compare by members.
+        return self.selector == other.selector or np.array_equal(
+            _view_indices(self), _view_indices(other)
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.register, _view_indices(self).tobytes()))
+
+    def __len__(self) -> int:
+        """Return the number of selected members."""
+        return len(_view_indices(self))
+
+    def __iter__(self) -> Iterator[RegisterRef]:
+        """Iterate over the selected members in order."""
+        return iter(_view_members(self))
+
+
+def _view_indices(view: RegisterView) -> np.ndarray:
+    """Return the flat indices of a view in its documented member order."""
+    return view.selector.indices(view.register)
 
 
 def _view_members(view: RegisterView) -> tuple[RegisterRef, ...]:
     """Enumerate a view in its documented deterministic member order."""
     register = view.register
-    selector = view.selector
-    if isinstance(selector, AllSelector):
-        return tuple(register[index] for index in range(register.size))
-
-    # The remaining selectors can only be produced by GridRegister helpers.
-    if not isinstance(register, GridRegister):  # pragma: no cover - unsupported
-        raise AssertionError(
-            f"{type(selector).__name__} requires a GridRegister, got {register!r}"
-        )
-    if isinstance(selector, RowSelector):
-        coordinates = [(selector.row, col) for col in range(register.cols)]
-    elif isinstance(selector, ColumnSelector):
-        coordinates = [(row, selector.col) for row in range(register.rows)]
-    elif isinstance(selector, BlockSelector):
-        (row_start, row_stop), (col_start, col_stop) = selector.rows, selector.cols
-        coordinates = [
-            (row, col)
-            for row in range(row_start, row_stop)
-            for col in range(col_start, col_stop)
-        ]
-    else:  # pragma: no cover - exhaustive over the Selector union
-        raise AssertionError(f"unhandled selector {selector!r}")
-    return tuple(register[row * register.cols + col] for row, col in coordinates)
-
-
-def _views_overlap(first: RegisterView, second: RegisterView) -> bool:
-    """Whether two same-register, same-selector-type views can share a member.
-
-    Callers must have already established both preconditions; this only
-    decides the overlap question. Rows and columns each partition the grid,
-    so two unequal row selectors (or column selectors) are always fully
-    disjoint - no partial-overlap case exists for them. Blocks have no such
-    guarantee: two distinct, unequal blocks can still share cells, so they
-    are checked by row/col range intersection instead of equality.
-    """
-    selector, other = first.selector, second.selector
-    if isinstance(selector, AllSelector):
-        return True  # only one possible AllSelector value: always identical
-    if isinstance(selector, RowSelector):
-        return selector.row == other.row
-    if isinstance(selector, ColumnSelector):
-        return selector.col == other.col
-    if isinstance(selector, BlockSelector):
-        row_overlap = (
-            selector.rows[0] < other.rows[1] and other.rows[0] < selector.rows[1]
-        )
-        col_overlap = (
-            selector.cols[0] < other.cols[1] and other.cols[0] < selector.cols[1]
-        )
-        return row_overlap and col_overlap
-    raise AssertionError(f"unhandled selector {selector!r}")  # pragma: no cover
-
-
-def _validate_view_pair(
-    first: RegisterView, second: RegisterView, *, op_name: str
-) -> None:
-    """Validate two views used by one grouped operation.
-
-    Cross-selector-type pairing is disallowed outright - only row/row,
-    column/column, block/block, and all/all pairs are legal - since a mixed
-    pair (e.g. a row and a column) can partially overlap in ways neither
-    selector alone expresses. Same-register pairs must additionally not
-    overlap (see `_views_overlap`); views on different registers can never
-    overlap (a `RegisterRef`'s identity includes its register) but must
-    still match cardinality, since pairwise application zips them together.
-    """
-    if type(first.selector) is not type(second.selector):
-        raise ValueError(
-            f"{op_name} pairs a {type(first.selector).__name__} view with a "
-            f"{type(second.selector).__name__} view; grouped application "
-            "requires every view to use the same selector kind"
-        )
-    first_size, second_size = len(_view_members(first)), len(_view_members(second))
-    if first_size != second_size:
-        raise ValueError(
-            f"{op_name} pairs views of unequal size "
-            f"({first_size} vs {second_size}); zipped view application "
-            "requires equal cardinality"
-        )
-    if first.register is second.register and _views_overlap(first, second):
-        raise ValueError(
-            f"{op_name} pairs overlapping views on the same register; a "
-            "member cannot fill two operands of one grouped application"
-        )
+    return tuple(register[index] for index in _view_indices(view).tolist())

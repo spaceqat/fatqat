@@ -80,7 +80,11 @@ def test_qnn_shaped_vector_sweep_preserves_multi_observable_shape():
     feature_batch = np.array([[0.1, 0.2], [0.4, 0.5], [0.7, 0.8]])
     theta_value = np.array([0.3, 0.6])
     theta_batch = np.broadcast_to(theta_value, (len(feature_batch), len(theta)))
-    observables = [Observable([("ZI", 1.0)]), Observable([("IZ", 1.0)])]
+    observables = [
+        Observable([("ZI", 1.0), ("XY", -0.5), ("YY", 0.3)]),
+        Observable([("II", 0.2)]),
+        Observable.from_sparse([("ONE", (1,), 1.0)]),
+    ]
     estimator = _estimator()
 
     swept = estimator.run_sweep(
@@ -98,7 +102,9 @@ def test_qnn_shaped_vector_sweep_preserves_multi_observable_shape():
         for index in range(len(feature_batch))
     ]
 
-    assert all(result.get_expectation().shape == (2,) for result in swept)
+    assert all(
+        result.get_expectation().shape == (len(observables),) for result in swept
+    )
     assert all(
         np.allclose(left.get_expectation(), right.get_expectation())
         for left, right in zip(swept, explicit, strict=True)
@@ -221,14 +227,19 @@ def test_ordinary_estimator_rejects_unbound_without_translating_message():
 # --- exact values ------------------------------------------------------------
 
 
-@pytest.mark.parametrize("method", ["SV", "DM"])
-def test_asymmetric_observables_use_public_qubit_order_exactly(method):
-    program = fq.Program(2)
-    program.add(ops.X, 0)  # public |10>
-    observables = [Observable([("ZI", 1.0)]), Observable([("IZ", 1.0)])]
+@pytest.mark.parametrize("method, width", [("SV", 17), ("DM", 2)])
+def test_asymmetric_observables_use_public_qubit_order_exactly(method, width):
+    # The wider statevector lets Numba evaluate terms in parallel.
+    program = fq.Program(width)
+    program.add(ops.X, 0)
+    observables = [
+        Observable([("ZI", 1.0)]),
+        Observable([("IZ", 1.0)]),
+        Observable([("ZI", 0.5), ("IZ", 0.75)]),
+    ]
 
     values = _estimator(method).run(program, observables).result().get_expectation()
-    assert values == pytest.approx([-1.0, 1.0], abs=1e-12)
+    assert values == pytest.approx([-1.0, 1.0, 0.25], abs=1e-12)
 
 
 def test_sampled_asymmetric_observables_keep_public_target_association():

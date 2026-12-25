@@ -21,7 +21,14 @@ from typing import ClassVar, cast
 import numpy as np
 
 from ..errors import BackendValidationError
-from ..implementation.matrices import _I, _X, _Y, _Z, clock_matrix, shift_matrix
+from ..implementation.matrices import (
+    _I,
+    _X,
+    _Y,
+    _Z,
+    _scaled_nonidentity_weyls,
+    clock_matrix,
+)
 from ..registers import RegisterRef
 from .base import Channel
 
@@ -218,12 +225,7 @@ def depolarizing_rule(
         )
     dim = prod(ref.register.dim for ref in targets)
     ops = [np.sqrt(1 - p + p / dim**2) * np.eye(dim, dtype=complex)]
-    for a in range(dim):
-        for b in range(dim):
-            if (a, b) == (0, 0):
-                continue
-            weyl = shift_matrix(dim, a) @ clock_matrix(dim, b)
-            ops.append(np.sqrt(p / dim**2) * weyl)
+    ops.extend(_scaled_nonidentity_weyls(dim, np.sqrt(p / dim**2)))
     return tuple(ops)
 
 

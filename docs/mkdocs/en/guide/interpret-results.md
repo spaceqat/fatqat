@@ -1,7 +1,12 @@
 # Estimate observables
 
-Use [`Estimator`][fatqat.Estimator] to calculate expectation values, such as
-spin correlations or energies. Define the quantity with an
+Many quantum-physics problems ask about quantities such as energy or spin
+correlations, rather than every component of the quantum state. For these tasks,
+you often need only the expectation value of one observable or a group of
+observables, without requesting the full state as an output.
+
+Use [`Estimator`][fatqat.Estimator] to calculate these expectation values.
+Define each quantity with an
 [`Observable`][fatqat.Observable], then supply a Program and a
 [compatible simulator or emulator](../api/estimator.md#backend-support).
 You can calculate the expectation directly from the state or estimate it
@@ -20,7 +25,7 @@ leaving its computational-basis probabilities unchanged:
 >>> bell.add(ops.CX, (0, 1))
 >>> phase_flipped = bell.copy()
 >>> phase_flipped.add(ops.Z, 0)
->>> backend = fq.simulator.Simulator(method="statevector", runtime="numpy")
+>>> backend = fq.simulator.Simulator(method="statevector")
 >>> state = backend.run(bell).result().get_statevector()
 >>> flipped_state = backend.run(phase_flipped).result().get_statevector()
 >>> np.round(np.abs(state) ** 2, 6).tolist()
@@ -118,7 +123,7 @@ below each estimate:
     bell.add(ops.H, 0)
     bell.add(ops.CX, (0, 1))
     estimator = fq.Estimator(
-        fq.simulator.Simulator(method="statevector", runtime="numpy")
+        fq.simulator.Simulator(method="statevector")
     )
     zi = fq.Observable([("ZI", 1.0)])
     exact = estimator.run(bell, zi, shots=0).result().get_expectation()
@@ -157,5 +162,6 @@ A density-matrix backend can calculate the expectation with noise channels
 directly; increasing the shot count improves the precision of a sampled
 estimate of that noisy expectation.
 
-See the [Estimator API](../api/estimator.md) for supported backends, observable
-construction, and run options.
+To compare expectation values at different parameter settings, pass the
+parameterized program and its binding values to
+[`Estimator.run_sweep()`][fatqat.Estimator.run_sweep].

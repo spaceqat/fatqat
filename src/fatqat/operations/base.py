@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -17,7 +18,8 @@ class Operation:
     values such as ``ops.RX(0.2)`` before adding them.
 
     ``Operation`` is also the extension base for custom operations. An
-    ordinary subclass declares a public ``name`` and ``num_subsystems``. A
+    ordinary subclass declares ``num_subsystems`` and may declare a public
+    ``name``; without one, the operation is named after its class. A
     non-negative integer gives the exact number of logical target
     expressions; ``None`` gives variable arity with a minimum of one target.
     A custom operation also needs a compatible backend implementation;
@@ -25,6 +27,8 @@ class Operation:
 
     Attributes:
         name: Stable name used in diagnostics and user-facing displays.
+            Defaults to the class name. A subclass of an operation that sets
+            a name inherits that name.
         num_subsystems: Exact non-negative number of logical targets, or
             ``None`` for variable arity.
 
@@ -41,12 +45,9 @@ class Operation:
     """
 
     name: ClassVar[str] = "OP"
+    _name_given: ClassVar[bool] = False
     num_subsystems: ClassVar[int | None] = 1
     _min_subsystems: ClassVar[int] = 1
-    _accepts_views: ClassVar[bool] = False
-    """Whether this operation accepts a ``RegisterView`` target expression in
-    addition to scalar ``RegisterRef`` targets.
-    """
     _is_direct_control: ClassVar[bool] = False
     """Whether the operation is a direct physical-control block."""
 
@@ -61,6 +62,12 @@ class Operation:
                     f"{retired_name} is no longer supported on Operation "
                     "subclasses; declare num_subsystems instead"
                 )
+        if "name" in cls.__dict__:
+            cls._name_given = True
+        elif not cls._name_given:
+            cls.name = cls.__name__
+        if "accepts_views" in cls.__dict__:
+            _warn_accepts_views_deprecated()
         n = cls.num_subsystems
         minimum = cls._min_subsystems
         if not isinstance(minimum, int) or isinstance(minimum, bool) or minimum < 0:
@@ -86,13 +93,15 @@ class Operation:
     def accepts_views(self) -> bool:
         """Return whether `fatqat.Program.add` accepts `fatqat.RegisterView` targets.
 
-        Every built-in unitary gate is view-capable. Unary gates act on every
-        selected member; multi-target gates zip one compatible view per
-        operand. A view-capable variable-arity operation accepts one view as
-        its complete target collection. A custom subclass may override this
-        property to opt into the corresponding behavior.
+        Deprecated: every operation accepts views, so this is always true and
+        overriding it has no effect. An operation with a fixed number of
+        targets is applied to each selected member: a unary operation takes
+        one view, and a multi-target operation one view per operand, applied
+        position by position. An operation with a variable number of targets
+        takes one view as its complete target collection.
         """
-        return type(self)._accepts_views
+        _warn_accepts_views_deprecated()
+        return True
 
     def validate_targets(self, targets: tuple[RegisterRef, ...]) -> None:
         """Validate parameters against resolved scalar targets.
@@ -100,9 +109,11 @@ class Operation:
         The base implementation accepts every target tuple. Override this hook
         when an operation parameter depends on a target property such as local
         dimension. Scalar-target errors arise from `fatqat.Program.add`.
-        Fixed-arity views are validated per zipped scalar application; a
-        variable-arity view is expanded first and validated once as its
-        complete scalar target tuple.
+        For fixed-arity views, the hook runs on the targets at the first
+        position; every position of a view lies in the same register. With a
+        `fatqat.Broadcast` it runs at every position. A variable-arity view
+        is expanded first and validated once as its complete scalar target
+        tuple.
 
         Args:
             targets: Resolved scalar `fatqat.RegisterRef` values in operand order.
@@ -115,25 +126,32 @@ class Operation:
 
 
 class CustomOperation(Operation):
-    """Base description for user-defined circuit operations.
+    """Base description for user-defined steps that are not a matrix.
 
-    Define ``name``, any parameters, and ``num_subsystems``: a positive target
-    count, ``0`` for classical-only operations, or ``None`` for one or more
-    targets. If omitted, ``num_subsystems`` defaults to ``1``.
+    A custom operation can change the quantum state and the classical data of
+    a shot together. For a gate that is a matrix, inherit from `Operation`
+    and register a matrix rule instead.
+
+    Define any parameters and ``num_subsystems``: a positive target count,
+    ``0`` for classical-only operations, or ``None`` for one or more targets.
+    If omitted, ``num_subsystems`` defaults to ``1``. The operation is named
+    after its class unless it sets ``name``.
 
     Examples:
-        Describe a parameterized single-subsystem operation:
+        Describe a classical-only operation with a parameter:
 
         >>> from dataclasses import dataclass
         >>> import fatqat.operations as ops
         >>> @dataclass(frozen=True)
-        ... class CustomRX(ops.CustomOperation):
-        ...     name = "CustomRX"
-        ...     num_subsystems = 1
-        ...     theta: float
-        >>> rotation = CustomRX(theta=0.5)
+        ... class RecordValue(ops.CustomOperation):
+        ...     num_subsystems = 0
+        ...     value: int
+        >>> record = RecordValue(value=3)
+        >>> record.name
+        'RecordValue'
 
-        Reuse one instance for a parameter-free operation, like ``ops.X``:
+        Reuse one instance for a parameter-free operation, like ``ops.X``,
+        and give it the name of the instance:
 
         >>> import fatqat as fq
         >>> class MyOperationGate(ops.CustomOperation):
@@ -144,3 +162,12 @@ class CustomOperation(Operation):
         >>> program.add(MyOperation, 0)
         >>> program.add(MyOperation, 1)
     """
+
+
+def _warn_accepts_views_deprecated() -> None:
+    warnings.warn(
+        "accepts_views is deprecated: every operation accepts register views, "
+        "so it is always true and overriding it has no effect",
+        DeprecationWarning,
+        stacklevel=3,
+    )

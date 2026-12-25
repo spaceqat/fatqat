@@ -3,34 +3,72 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields, is_dataclass, replace
+from functools import lru_cache
 from numbers import Real
 from typing import Any, Callable, TypeVar
 
 import numpy as np
 
+from ._broadcast import Broadcast, _holds_objects, _per_element
 from .errors import BackendValidationError
 from .parameters import Parameter, ParameterVector
 
 ValueT = TypeVar("ValueT")
 
 
+def _field_names(operation_type: type) -> tuple[str, ...]:
+    if not is_dataclass(operation_type):
+        return ()
+    return tuple(field.name for field in fields(operation_type))
+
+
+_cached_field_names = lru_cache(_field_names)
+
+
+def _operation_field_names(operation: object) -> tuple[str, ...]:
+    """Cache field names, never values. Custom metaclasses may not be hashable."""
+    cls = type(operation)
+    return _cached_field_names(cls) if type(cls) is type else _field_names(cls)
+
+
+def _direct_values(operation: object) -> Iterator[object]:
+    """Yield the values of an operation that may be parameters.
+
+    These are the top-level fields of a dataclass operation, or the common
+    values and the per-element entries of a `Broadcast`.
+    """
+    if isinstance(operation, Broadcast):
+        yield from operation._common.values()
+        for values in operation._per_element.values():
+            if _holds_objects(values):
+                yield from values
+    elif operation is not None:
+        for name in _operation_field_names(operation):
+            yield getattr(operation, name)
+
+
+def _has_parameters(operation: object) -> bool:
+    """Stop at the first parameter when lowering a single operation."""
+    for value in _direct_values(operation):
+        if isinstance(value, Parameter):
+            return True
+    return False
+
+
 def _discover_parameters(instructions: Sequence[Any]) -> tuple[Parameter, ...]:
     """Find direct operation-field parameters in first-appearance order.
 
     Discovery intentionally inspects only top-level fields of dataclass
-    operations. It de-duplicates by parameter identity and is the common
-    ordering source for binding, sweep rows, and unbound diagnostics.
+    operations, and the values of a `Broadcast`. It de-duplicates by parameter
+    identity and is the common ordering source for binding, sweep rows, and
+    unbound diagnostics.
     """
     discovered: list[Parameter] = []
     seen: set[Parameter] = set()
     for instruction in instructions:
-        operation = getattr(instruction, "operation", None)
-        if operation is None or not is_dataclass(operation):
-            continue
-        for field_info in fields(operation):
-            value = getattr(operation, field_info.name)
+        for value in _direct_values(getattr(instruction, "operation", None)):
             if isinstance(value, Parameter) and value not in seen:
                 seen.add(value)
                 discovered.append(value)
@@ -291,21 +329,45 @@ def _replace_parameterized_instructions(
     replaced_instructions: list[Any] = []
     for instruction in instructions:
         operation = getattr(instruction, "operation", None)
-        if operation is None or not is_dataclass(operation):
+        if not any(
+            isinstance(value, Parameter) and value in normalized_values
+            for value in _direct_values(operation)
+        ):
             replaced_instructions.append(instruction)
             continue
-        replacements = {
-            field_info.name: normalized_values[value]
-            for field_info in fields(operation)
-            if isinstance((value := getattr(operation, field_info.name)), Parameter)
-            and value in normalized_values
-        }
-        if not replacements:
-            replaced_instructions.append(instruction)
-            continue
-        new_operation = replace(operation, **replacements)
+        new_operation = _bind_operation(operation, normalized_values)
         replaced_instructions.append(replace(instruction, operation=new_operation))
     return tuple(replaced_instructions)
+
+
+def _bind_operation(operation: Any, values: Mapping[Parameter, object]) -> Any:
+    """Return ``operation`` with each bound parameter replaced by its value."""
+
+    def bound(value: object) -> object:
+        return values.get(value, value) if isinstance(value, Parameter) else value
+
+    if isinstance(operation, Broadcast):
+        return Broadcast(
+            operation.operation_type,
+            {name: bound(value) for name, value in operation._common.items()},
+            {
+                name: (
+                    _per_element(map(bound, entries))
+                    if _holds_objects(entries)
+                    else entries
+                )
+                for name, entries in operation._per_element.items()
+            },
+        )
+    return replace(
+        operation,
+        **{
+            name: values[value]
+            for name in _operation_field_names(operation)
+            if isinstance((value := getattr(operation, name)), Parameter)
+            and value in values
+        },
+    )
 
 
 def _format_unbound_parameters(parameters: Sequence[Parameter]) -> str:

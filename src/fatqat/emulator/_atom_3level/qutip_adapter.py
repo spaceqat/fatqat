@@ -327,11 +327,18 @@ class _Atom3LevelQutipAdapter:
                 self._reset(engine_index, context)
 
     def finish_shot(self, context: _ShotContext) -> _PulseShotOutcome:
-        """Return an independent copy of the solver state."""
+        """Return the final state after composing its terminal virtual frame."""
         self._validate_state(context.state)
         final_state = None
         if self._retain_final_state:
-            final_state = context.state.copy()
+            state = context.state
+            if context.frame_angles:
+                frame_unitary = self._frame_unitary(context.frame_angles)
+                if self._execution_mode == "density_matrix":
+                    state = frame_unitary * state * frame_unitary.dag()
+                else:
+                    state = frame_unitary * state
+            final_state = state.copy()
         return _PulseShotOutcome(
             final_state=final_state,
             final_state_kind=(
