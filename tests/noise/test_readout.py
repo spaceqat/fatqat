@@ -25,6 +25,14 @@ def test_readout_confusion_has_content_value_semantics():
     assert hash(first) == hash(second)
 
 
+def test_readout_confusion_hash_ignores_signed_zero():
+    first = ReadoutConfusion([[1.0, -0.0], [0.0, 1.0]])
+    second = ReadoutConfusion(np.eye(2))
+
+    assert first == second
+    assert hash(first) == hash(second)
+
+
 @pytest.mark.parametrize(
     "matrix",
     [
