@@ -103,6 +103,7 @@ from ..._execution_contract import (
     _EngineCapabilities,
     _QuantumCapabilities,
     _TrajectoryCapabilities,
+    _sweep_chunk_rows,
 )
 from ...._backends.steps import (
     ApplyChannelStep,
@@ -147,6 +148,7 @@ from ..numerics.numba_kernels._matrix_cache import (
     _SuperoperatorCache,
 )
 from ..numerics.numba_kernels._layouts import (
+    _GRAIN_TO_THREAD,
     _MAX_THREADS,
     _MIN_SIZE_TO_THREAD,
     _ApplyLayoutCache,
@@ -214,8 +216,44 @@ from ..workflows.numba_workflow.trajectories import (
     _plan_compilable,
 )
 
-# Bytes of evolved statevectors held at once by a compiled single-pass batch.
-_BATCH_STATE_BYTES = 256 * 2**20
+# Concurrent statevectors larger than this compete for cache and bandwidth.
+_MAX_PARALLEL_ROW_SIZE = 1 << 16  # complex128 amplitudes (1 MiB)
+
+
+def _schedule_single_pass_sweep(
+    dims: tuple[int, ...],
+    parametric: Sequence[ApplyParametricMatrixStep],
+    policy: ExecutionPolicy,
+) -> ExecutionPolicy:
+    """Choose between parallel sweep rows and parallel gates within each row."""
+    size = prod(dims)
+    workers = _kernel_thread_workers(policy)
+    if workers == 1 or policy.kernel_strategy == "threads":
+        return replace(policy, workflow="numba_single_pass", worker_limit=workers)
+    # Each worker owns the varying matrix slots. Fixed matrices are shared.
+    # Estimate the slots before fusion, which can only reduce this storage.
+    varying = sum(
+        prod(dims[i] for i in step.target_indices) ** 2 for step in parametric
+    )
+    capacity = _sweep_chunk_rows(16 * max(size, varying))
+    rows = _parameter_batch_size(parametric)
+    # A short last group leaves workers idle. Prefer gates when fewer than
+    # two thirds of the row slots are used, if each gate has enough work.
+    groups = (rows + workers - 1) // workers
+    if size >= workers * _GRAIN_TO_THREAD and (
+        size > _MAX_PARALLEL_ROW_SIZE
+        or capacity < workers
+        or 3 * rows < 2 * groups * workers
+    ):
+        return replace(
+            policy,
+            workflow="numba_single_pass",
+            kernel_strategy="threads",
+            worker_limit=workers,
+        )
+    return replace(
+        policy, workflow="numba_single_pass", worker_limit=min(rows, workers, capacity)
+    )
 
 
 class NumbaSVEngine(_NdarrayEngine):
@@ -257,12 +295,10 @@ class NumbaSVEngine(_NdarrayEngine):
 
         Eligible repeated trajectories, including atom runs with occupancy,
         loss, and Put, use the compiled loop with serial inner kernels and
-        serial or threaded shots. A parameter batch on the
-        single-pass path, too small for threaded kernels, whose parametric
-        gates all have compiled formulas, evolves its entries in a compiled
-        call and is sampled by the Python workflow; packing costs more than it
-        saves for a single plan. Other requests use shared Python
-        scheduling, including process replay and threading within kernels.
+        serial or threaded shots. A single-pass sweep with compiled formulas
+        parallelizes over rows or within each gate, never both. Python samples
+        the evolved states. Other requests use shared Python scheduling,
+        including process replay.
         Parametric steps already carry the targets and conditions needed
         for scheduling. Only the single-pass kernel needs placeholders.
         """
@@ -291,9 +327,9 @@ class NumbaSVEngine(_NdarrayEngine):
         )
         shot_request = simulation_config.shot_parallelism
         kernel_request = simulation_config.kernel_parallelism
-        # Explicit processes and kernel threads use Python replay. With serial
-        # shots, preserve adaptive kernel execution unless kernels are also serial.
-        use_python = (
+        # Resolve the worker limits for plans outside the compiled shot loop.
+        # Single-pass sweeps can use these limits in a compiled batch instead.
+        outside_shot_loop = (
             shot_request == "processes"
             or kernel_request == "threads"
             or (shot_request == "serial" and kernel_request == "auto")
@@ -305,7 +341,7 @@ class NumbaSVEngine(_NdarrayEngine):
             or context.request.final_classical_state
             or not _plan_compilable(plan)
         )
-        if use_python:
+        if outside_shot_loop:
             policy = _resolve_python_workflow_scheduling(
                 simulation_config,
                 execution_path=execution_path,
@@ -321,11 +357,11 @@ class NumbaSVEngine(_NdarrayEngine):
                 compiled_batch
                 and execution_path == "single_pass"
                 and policy.shot_strategy != "processes"
-                and policy.kernel_strategy != "threads"
-                and prod(context.system_dims) < _MIN_SIZE_TO_THREAD
                 and _plan_compilable(plan)
             ):
-                return replace(policy, workflow="numba_single_pass")
+                return _schedule_single_pass_sweep(
+                    context.system_dims, parametric, policy
+                )
             return policy
 
         # This compiled workflow owns the shot loop and calls serial kernels.
@@ -476,6 +512,11 @@ class NumbaSVEngine(_NdarrayEngine):
                 self._build_apply_layout,
                 self._matrix_structures.resolve,
                 blocks=blocks,
+                gate_workers=(
+                    policy.worker_limit
+                    if policy.kernel_strategy == "threads" or policy.worker_limit == 1
+                    else None
+                ),
             )
             return _NumbaSinglePassExecution(batch, sampling)
         self.configure_system(system_dims, n_clbits)
@@ -580,7 +621,7 @@ class NumbaSVEngine(_NdarrayEngine):
         """Execute a parameter batch, packing compiled workflows only once.
 
         Targets and conditions are shared across the batch, so one policy
-        applies to every row. Small single-pass batches with compiled
+        applies to every row. Single-pass batches with compiled
         formulas bind and evolve their entries in one call per chunk.
         The Python single-pass workflow samples each state.
         On the compiled trajectory workflow the first entry is packed as
@@ -597,7 +638,14 @@ class NumbaSVEngine(_NdarrayEngine):
             n_entries = payload.batch.values.shape[0]
             if sample:
                 row_rng = _row_rng(n_entries, context.seed)
-            chunk = max(1, _BATCH_STATE_BYTES // (16 * prod(context.system_dims)))
+            size = prod(context.system_dims)
+            chunk = _sweep_chunk_rows(16 * size)
+            if not context.request.final_state:
+                # Keep discarded outputs close to one working state per row
+                # worker, batching small states to amortize kernel launches.
+                workers = 1 if payload.batch.gate_workers else policy.worker_limit
+                assert workers is not None
+                chunk = min(chunk, workers * max(1, _MAX_PARALLEL_ROW_SIZE // size))
             for start in range(0, n_entries, chunk):
                 with self._execution_scope(policy):
                     states = _evolve_sv_batch(
@@ -621,6 +669,7 @@ class NumbaSVEngine(_NdarrayEngine):
                             row_rng(context.seed),
                         )
                     yield self._collect_result(context, outcomes)
+                    del state
                 del states
             return
 

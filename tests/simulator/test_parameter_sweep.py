@@ -25,6 +25,7 @@ from fatqat.operations import Operation
 from fatqat.resource_layout import ResourceLayout
 from fatqat.result import Result
 from fatqat.simulator import Simulator
+from fatqat.simulator import _execution_contract
 from fatqat.simulator._engine.binding import _bind_parameter_batch
 
 
@@ -269,7 +270,9 @@ def test_every_builtin_parametric_gate_matches_explicit_loop(
         )
 
 
-def test_counts_match_explicit_loop():
+def test_counts_match_explicit_loop(monkeypatch):
+    # Fit three rows per chunk. The last row still restarts the same seed.
+    monkeypatch.setattr(_execution_contract, "_SWEEP_STATE_BYTES", 3 * 2 * 16)
     theta = fq.Parameter("theta")
     program = fq.Program(1, 1)
     program.add(ops.RY(theta), 0)
