@@ -2,11 +2,8 @@ name: Build and optionally publish to PyPI
 
 on:
   workflow_dispatch:
-    inputs:
-      confirm_ref:
-        description: Type the selected branch or tag name to publish (leave blank to build only)
-        type: string
-        default: ""
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -16,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -26,27 +25,26 @@ jobs:
           python -m build
           python -m twine check --strict dist/*
 
-      - name: Verify publishing request
-        if: inputs.confirm_ref != ''
-        env:
-          CONFIRM_REF: ${{ inputs.confirm_ref }}
-          RELEASE_REF: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
+      - name: Verify release tag, package version, and branch
+        if: github.event_name == 'release'
         run: |
           python -m pip install --no-deps dist/*.whl
           python - <<'PY'
           import os
+          import subprocess
           from importlib.metadata import version
           from packaging.version import Version
-
-          if os.environ["CONFIRM_REF"] != os.environ["RELEASE_REF"]:
-              raise SystemExit("Confirmation must exactly match the selected branch or tag.")
 
           release = Version(version("fatqat"))
           if release.is_devrelease or release.local is not None:
               raise SystemExit("Development and local versions cannot be published to PyPI.")
-          if os.environ["REF_TYPE"] == "tag" and os.environ["RELEASE_REF"] != f"v{release}":
+          if os.environ["GITHUB_REF"] != f"refs/tags/v{release}":
               raise SystemExit("Tag and package version differ.")
+
+          branch = f"v{release.major}.{release.minor}.x"
+          ref = f"refs/remotes/origin/{branch}"
+          if subprocess.call(["git", "merge-base", "--is-ancestor", "HEAD", ref]):
+              raise SystemExit(f"Cannot verify that the tagged commit is on {branch}.")
           PY
 
       - uses: actions/upload-artifact@v7
@@ -56,7 +54,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: inputs.confirm_ref != '' && github.repository == 'spaceqat/fatqat'
+    if: github.event_name == 'release' && github.repository == 'spaceqat/fatqat'
     needs: build
     runs-on: ubuntu-latest
     environment: pypi
