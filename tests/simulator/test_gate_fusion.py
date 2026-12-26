@@ -264,9 +264,13 @@ def test_fuse_gate_channels_leaves_unfusable_pairs_untouched():
         (2, 6, ops.CPhase, (0, 1), False),
         (2, 7, ops.CPhase, (0, 1), True),
         (2, 2, ops.RZ, (0,), True),
+        (3, 3, ops.SubspaceRY, (0,), False),
+        (3, 4, ops.SubspaceRX, (0,), True),
+        (3, 4, ops.SubspaceRY, (0,), True),
         (3, 4, ops.SubspaceRZ, (0,), False),
         (3, 5, ops.SubspaceRZ, (0,), True),
         (4, 3, ops.SubspaceRZ, (0,), False),
+        (4, 3, ops.SubspaceRY, (0,), False),
         (4, 4, ops.SubspaceRZ, (0,), True),
     ],
 )

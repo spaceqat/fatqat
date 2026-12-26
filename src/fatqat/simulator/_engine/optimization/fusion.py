@@ -343,11 +343,15 @@ def _is_channel_pair(
     # Rebuilding a channel per row can outweigh the saved pass on small
     # systems. One four-level target costs as much as a pair of qubits.
     local_dim = _local_dim(step.target_indices, system_dims)
-    return local_dim <= limits.max_dim and (
-        local_dim <= 2
-        or physical_size >= limits.min_size
-        or not isinstance(step, ApplyParametricMatrixStep)
-    )
+    if local_dim > limits.max_dim:
+        return False
+    if local_dim <= 2 or not isinstance(step, ApplyParametricMatrixStep):
+        return True
+    # Saving a dense qutrit pass pays off earlier than saving a phase pass.
+    minimum = limits.min_size_dense_qutrit_channel
+    if local_dim == 3 and minimum is not None and _structure(step) == _DENSE:
+        return physical_size >= minimum
+    return physical_size >= limits.min_size
 
 
 def _structure(step: ApplyMatrixStep | ApplyParametricMatrixStep) -> int:

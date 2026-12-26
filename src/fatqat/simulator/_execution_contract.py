@@ -185,6 +185,9 @@ class _GateFusionLimits:
             and permutation passes have constant cost and bypass this table.
         min_size_to_widen_dense: Minimum effective size for joining dense
             gates on different targets. Structured blocks can still widen.
+        min_size_dense_qutrit_channel: Optional physical size threshold for
+            pairing a varying dense qutrit gate with a channel. Defaults to
+            the ordinary gate threshold.
     """
 
     min_size: int
@@ -192,6 +195,7 @@ class _GateFusionLimits:
     structure_aware: bool
     cost_by_dim: tuple[tuple[int, float], ...] | None = None
     min_size_to_widen_dense: int = 0
+    min_size_dense_qutrit_channel: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

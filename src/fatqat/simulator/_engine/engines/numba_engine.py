@@ -708,6 +708,7 @@ class NumbaDMEngine(_NdarrayEngine):
                 max_dim=4,
                 structure_aware=True,
                 cost_by_dim=((2, 4.0), (3, 9.0), (4, 16.0)),
+                min_size_dense_qutrit_channel=2**6,
             ),
             fuse_gate_channels=True,
         ),
