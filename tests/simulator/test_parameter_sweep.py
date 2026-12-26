@@ -24,7 +24,7 @@ from fatqat.implementation import MatrixImplementationMap
 from fatqat.operations import Operation
 from fatqat.resource_layout import ResourceLayout
 from fatqat.result import Result
-from fatqat.simulator import Simulator
+from fatqat.simulator import BasisState, Simulator
 from fatqat.simulator import _execution_contract
 from fatqat.simulator._engine.binding import _bind_parameter_batch
 
@@ -290,6 +290,27 @@ def test_counts_match_explicit_loop(monkeypatch):
     ]
 
     assert [result.get_counts() for result in swept] == explicit
+
+
+def test_single_state_chunks_restart_from_the_requested_basis(monkeypatch):
+    # Exercise the single-buffer path without allocating a large register.
+    monkeypatch.setattr(_execution_contract, "_SWEEP_STATE_BYTES", 1)
+    theta = fq.Parameter("theta")
+    program = fq.Program(2)
+    program.add(ops.RY(theta), 1)
+    basis = BasisState({program.quantum_registers[0][0]: 1})
+    angles = np.array([0.0, np.pi, -0.8])
+    results = (
+        Simulator("SV", runtime="numba")
+        .run_sweep(program, {theta: angles}, initial_state=basis, **_STATE_ONLY)
+        .result()
+    )
+    for result, angle in zip(results, angles, strict=True):
+        np.testing.assert_allclose(
+            result.get_statevector(),
+            [0, 0, np.cos(angle / 2), np.sin(angle / 2)],
+            atol=1e-12,
+        )
 
 
 def test_batched_builder_failure_raises_matrix_implementation_error():

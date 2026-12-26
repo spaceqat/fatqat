@@ -289,6 +289,14 @@ def _evolve_sv_batch(
     values = batch.values[entries]
     count = observables.offsets.size - 1
     expectations = np.empty((len(values), count), dtype=np.float64)
+    # Return one owned state per row. Exact gate-parallel energies reuse one
+    # state, while row-parallel energies use private worker storage.
+    n_states = len(values) if not count else int(batch.gate_workers is not None)
+    # Let the first gate touch a large, zeroed allocation directly instead of
+    # forcing one thread to write every page before the gate starts.
+    zeroed = np.zeros(
+        state_size if n_states == 1 and not custom_start else 0, dtype=np.complex128
+    )
     # Positions follow `_compile_dynamic_plan`'s ``plan_arrays`` order: the step
     # sequencer (0-1) and the gate table with its backing pools (6-17).
     run = _run_sv_rows if batch.gate_workers is None else _run_sv_gates
@@ -310,6 +318,8 @@ def _evolve_sv_batch(
         observables,
         expectations,
         batch.gate_workers,
+        n_states,
+        zeroed,
     )
     return expectations if count else states
 
@@ -344,6 +354,8 @@ def _run_sv_batch(
     observables,
     expectations,
     gate_workers,
+    n_states,
+    zeroed,
 ) -> list[np.ndarray]:  # pragma: no cover - compiled by Numba
     """Bind each entry's parametric gates, then evolve it.
 
@@ -361,10 +373,11 @@ def _run_sv_batch(
         if not pg_stride[p] and private_ptr[gate] < 0:
             private_ptr[gate] = private_size
             private_size += ap_dim[gate] ** 2
-    # Each returned state owns its storage. For exact energies, gate workers
-    # share one state across entries, while row workers need private states.
-    n_states = n_entries if not expectations.shape[1] else int(gate_workers is not None)
-    states = [np.empty(state_size, dtype=np.complex128) for _ in range(n_states)]
+    states = (
+        [zeroed]
+        if zeroed.size
+        else [np.empty(state_size, dtype=np.complex128) for _ in range(n_states)]
+    )
     for entry in prange(n_entries):  # pylint: disable=not-an-iterable
         matrices = np.empty(private_size, dtype=np.complex128)
         gate_values = val_flat.copy()
@@ -426,7 +439,8 @@ def _run_sv_batch(
         if custom_start:
             state[:] = start
         else:
-            state.fill(0j)
+            if not zeroed.size or entry:
+                state.fill(0j)
             state[start_index] = 1.0 + 0.0j
         for st in range(step_kind.shape[0]):
             if step_kind[st] == 0:
