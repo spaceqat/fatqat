@@ -354,6 +354,23 @@ def test_sequence_of_observables_returns_an_array():
     assert values == pytest.approx([1.0, 1.0, 0.0], abs=1e-12)
 
 
+def test_run_program_batch_applies_all_observables_to_each_program():
+    bell = _bell()
+    flipped = bell.copy()
+    flipped.add(ops.Z, 0)
+    observables = [Observable([("ZZ", 1.0)]), Observable([("XX", 1.0)])]
+    estimator = _estimator()
+
+    results = estimator.run([bell, flipped], observables).result()
+    np.testing.assert_allclose(
+        [result.get_expectation() for result in results], [[1, 1], [1, -1]]
+    )
+    single = estimator.run([flipped], observables[1]).result()
+    assert isinstance(single, list)
+    assert len(single) == 1
+    assert single[0].get_expectation() == pytest.approx(-1)
+
+
 def test_one_element_sequence_still_returns_an_array():
     values = _estimator().run(_bell(), [Observable([("ZZ", 1.0)])]).result()
 
@@ -399,6 +416,16 @@ def test_observable_factors_must_name_program_subsystems():
     # Unnamed subsystems carry the identity: Z on qubit 0 of a Bell pair.
     shorter = _estimator().run(_bell(), Observable([("Z", 1.0)])).result()
     assert shorter.get_expectation() == pytest.approx(0.0, abs=1e-12)
+
+
+def test_run_program_batch_checks_shared_observables_before_execution():
+    class UnavailableBackend:
+        def _run_expectation(self, *_args, **_kwargs):
+            pytest.fail("the second program cannot measure ZZ")
+
+    estimator = fq.Estimator(UnavailableBackend())
+    with pytest.raises(BackendValidationError, match="names subsystem 1"):
+        estimator.run([_bell(), fq.Program(1)], Observable([("ZZ", 1.0)]))
 
 
 def test_factors_are_checked_against_subsystem_dimensions():

@@ -107,6 +107,7 @@ state.
 
 ::: fatqat.emulator.TransmonEmulator
     options:
+      overloads_only: true
       members:
         - "method"
         - "model"

@@ -121,6 +121,54 @@ def test_run_rejects_a_non_executable_compilation_result():
         Simulator().run(result)
 
 
+def test_run_program_batch_keeps_each_layout_and_result_in_input_order():
+    program = Program(2)
+    qubits = program.quantum_registers[0]
+    executable = ExecutableCompilationResult(
+        output="native-ir",
+        route=("lower",),
+        program=program,
+        resource_layout=ResourceLayout({qubits[0]: 1, qubits[1]: 0}),
+    )
+    flip = Program(1, 1)
+    flip.add(ops.X, 0)
+    flip.measure_all()
+    backend = Simulator()
+
+    results = backend.run(
+        [executable, flip], shots=32, execution_config={"seed": 7}
+    ).result()
+
+    assert isinstance(results, list)
+    state, measured = results
+    axes = state.metadata["state_axes"]
+    assert [axis["device_operand"] for axis in axes] == [1, 0]
+    assert measured.get_counts() == {"1": 32}
+
+
+def test_run_program_batch_offsets_seed_without_changing_options():
+    program = _bell()
+    backend = Simulator()
+    config = {"seed": 42}
+    results = backend.run(
+        (program, program), shots=128, execution_config=config
+    ).result()
+
+    assert config == {"seed": 42}
+    for result, seed in zip(results, [42, 43], strict=True):
+        assert result.metadata["execution_config"]["seed"] == seed
+        replay = backend.run(program, shots=128, execution_config={"seed": seed})
+        assert result.get_counts() == replay.result().get_counts()
+
+
+def test_run_program_batch_rejects_empty_and_nested_sequences():
+    backend = Simulator()
+    with pytest.raises(ValueError, match="at least one program"):
+        backend.run([])
+    with pytest.raises(TypeError, match="Program or ExecutableProgram"):
+        backend.run([_bell(), [_bell()]])
+
+
 def test_method_selects_native_state_field():
     p = Program(1)
     p.add(ops.H, 0)

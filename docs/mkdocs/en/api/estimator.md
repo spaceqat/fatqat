@@ -5,16 +5,18 @@ title: "Observables and estimation"
 # Observables and estimation
 
 [`Estimator`][fatqat.Estimator] computes expectation values for one or more
-[`Observable`][fatqat.Observable] objects. Both entry points take a program
-without measurement operations. Choose the entry point by how you want to supply
-the program parameters.
+[`Observable`][fatqat.Observable] objects. Programs must contain no measurement
+operations.
 
 <a id="parameter-sweeps"></a>
 
 ## Run once or sweep
 
-- [`run()`][fatqat.Estimator.run] evaluates a single program. Bind all its
-  parameters before calling it. The job returns one [`Result`][fatqat.Result].
+- [`run()`][fatqat.Estimator.run] accepts a fully bound program or a
+  [sequence of programs](job.md#run-several-programs). For example,
+  `estimator.run([a, b], [zz, xx])` evaluates both observables on each program.
+  The job returns two results in program order. Each result contains values
+  in the order `[zz, xx]`.
 
 - [`run_sweep()`][fatqat.Estimator.run_sweep] takes a parameterized program and a
   batch of complete `bindings` in the same call. The job returns one result per
@@ -117,6 +119,7 @@ acts on the program's operations but leaves those basis changes ideal.
 
 ::: fatqat.Estimator
     options:
+      overloads_only: true
       inherited_members: true
       show_bases: true
       merge_init_into_class: false

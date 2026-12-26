@@ -10,8 +10,9 @@ from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from itertools import chain, islice
-from typing import Any
+from typing import Any, overload
 
 import numpy as np
 
@@ -64,6 +65,7 @@ from .._backends.backend_utils import (
     _normalize_config,
     _resolve_execution_config,
     _resolve_result_flags,
+    _run_programs,
     _validate_result_shots,
 )
 from . import planning
@@ -475,6 +477,7 @@ class Simulator:
             plan = planning._inject_parameter_values(plan, parameter_values)
         return plan, self._analyze_lowered_plan(plan)
 
+    @overload
     def run(
         self,
         program: Program | ExecutableProgram,
@@ -485,16 +488,43 @@ class Simulator:
         execution_config: dict[str, Any] | None = None,
         result_config: dict[str, Any] | None = None,
         simulation_config: dict[str, Any] | None = None,
-    ) -> Job[Result]:
-        """Validate and execute one program.
+    ) -> Job[Result]: ...
 
-        Execution finishes before the job is returned. Program and option
-        validation errors raise directly. Execution errors follow the
-        ``error_handling`` option described below.
+    @overload
+    def run(
+        self,
+        program: Sequence[Program | ExecutableProgram],
+        *,
+        shots: int = 1024,
+        resource_layout: ResourceLayout | None = None,
+        initial_state: Any = None,
+        execution_config: dict[str, Any] | None = None,
+        result_config: dict[str, Any] | None = None,
+        simulation_config: dict[str, Any] | None = None,
+    ) -> Job[list[Result]]: ...
+
+    def run(
+        self,
+        program: Program | ExecutableProgram | Sequence[Program | ExecutableProgram],
+        *,
+        shots: int = 1024,
+        resource_layout: ResourceLayout | None = None,
+        initial_state: Any = None,
+        execution_config: dict[str, Any] | None = None,
+        result_config: dict[str, Any] | None = None,
+        simulation_config: dict[str, Any] | None = None,
+    ) -> Job[Result] | Job[list[Result]]:
+        """Run one program or a sequence of independent programs.
+
+        All programs are prepared before execution. The same options apply to
+        each program, with default layouts and outputs resolved independently.
+        Execution finishes before the job is returned. Validation errors raise
+        directly. Execution errors follow ``error_handling`` and never expose
+        partial results.
 
         Args:
-            program: Program to execute, or an executable compiler result that
-                carries its required resource layout.
+            program: A fully bound program, an executable compiler result with
+                its own layout, or a nonempty sequence of either.
             shots: Circuit repetitions. Counts require a positive integer. An
                 explicitly requested stochastic final state requires exactly
                 one shot. Deterministic state-only and operator runs ignore
@@ -521,7 +551,8 @@ class Simulator:
                   uses fresh entropy. A negative value is rejected during
                   execution and follows ``error_handling``. A
                   fixed seed reproduces samples with the same program,
-                  settings, FatQat version, and execution environment.
+                  settings, FatQat version, and execution environment. Program
+                  ``i`` in a sequence uses ``seed + i``, starting at zero.
                 - ``"shot_parallelism"`` (``str``, default ``"auto"``): How
                   independent shots run: ``"auto"``, ``"serial"``,
                   ``"threads"``, or ``"processes"``. Explicit parallel modes
@@ -583,14 +614,15 @@ class Simulator:
                 to be removed before fatqat 0.1.0.
 
         Returns:
-            A completed ``Job`` whose result is a ``Result``.
+            A completed ``Job`` with one ``Result`` for a single program or an
+                ordered list of results for a sequence, including ``[program]``.
 
         Raises:
             BackendValidationError: If the program, resource layout, noise
                 selectors, or requested configuration is invalid.
             MatrixImplementationError: If a matrix rule cannot build the
                 selected operation for its target dimensions.
-            TypeError: If ``program`` is not a ``Program`` or
+            TypeError: If any input is not a ``Program`` or
                 ``ExecutableProgram``, if ``execution_config`` or
                 ``result_config`` is not a dictionary or ``None``, or if
                 ``execution_config`` and its deprecated alias are both
@@ -598,37 +630,38 @@ class Simulator:
             UnsupportedOperationError: If the program contains an operation
                 without a backend implementation, or one whose target key is
                 illegal for this backend.
-            ValueError: If ``resource_layout`` is supplied for an executable
-                compiler result that already carries one.
+            ValueError: If the sequence is empty or ``resource_layout`` is
+                supplied with an executable compiler result.
         """
         execution_config = _resolve_execution_config(
             execution_config, simulation_config
         )
-        if isinstance(program, ExecutableProgram):
-            if resource_layout is not None:
-                raise ValueError(
-                    "resource_layout cannot be supplied with an ExecutableProgram"
-                )
-            resource_layout = program.resource_layout
-            program = program.program
-        elif not isinstance(program, Program):
-            raise TypeError("program must be a Program or ExecutableProgram")
 
-        _raise_for_unbound_parameters(program._instructions)
-        execution = self._prepare_execution(
-            program,
-            resource_layout=resource_layout,
-            initial_state=initial_state,
-            execution_config=execution_config,
-        )
-        config, context = self._prepare_run(
-            execution, shots=shots, result_config=result_config
-        )
-        job = self._execute_plan(execution, config, context)
-        if job.status != "DONE":
-            return job
-        (result,) = job.result()
-        return Job(status="DONE", result=result)
+        def prepare(item: Program | ExecutableProgram, options: dict[str, Any] | None):
+            layout = resource_layout
+            if isinstance(item, ExecutableProgram):
+                if layout is not None:
+                    raise ValueError(
+                        "resource_layout cannot be supplied with an ExecutableProgram"
+                    )
+                layout = item.resource_layout
+                item = item.program
+            if not isinstance(item, Program):
+                raise TypeError("program must be a Program or ExecutableProgram")
+
+            _raise_for_unbound_parameters(item._instructions)
+            execution = self._prepare_execution(
+                item,
+                resource_layout=layout,
+                initial_state=initial_state,
+                execution_config=options,
+            )
+            config, context = self._prepare_run(
+                execution, shots=shots, result_config=result_config
+            )
+            return partial(self._execute_plan, execution, config, context)
+
+        return _run_programs(program, execution_config, prepare)
 
     def run_sweep(
         self,

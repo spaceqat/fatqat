@@ -63,7 +63,7 @@ Pass the photon counts in the mode order recorded in `metadata["state_axes"]`.
 
 <a id="fatqat.simulator.LOSimulator.validate_noise_model"></a>
 
-Use [`Simulator.run()`][fatqat.simulator.Simulator.run] for a single program and
+Use [`Simulator.run()`][fatqat.simulator.Simulator.run] for one or more programs and
 [`Simulator.run_sweep()`][fatqat.simulator.Simulator.run_sweep] for a parameter
 sweep. The entries below cover the simulator-specific interfaces.
 
