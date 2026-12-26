@@ -276,6 +276,61 @@ def test_numba_trajectory_workflow_selection(shots, first_step, expected_workflo
     assert policy.workflow == expected_workflow
 
 
+@pytest.mark.parametrize(
+    "qubits, rows, workers, kernels, expected",
+    [
+        (12, 8, 1, "auto", "serial"),
+        (13, 2, 8, "auto", "adaptive"),
+        (13, 2, 4, "auto", "threads"),
+        (16, 9, 8, "auto", "threads"),
+        (16, 12, 8, "auto", "adaptive"),
+        (17, 12, 8, "auto", "threads"),
+        # The batch budget cannot hold 24 states of 1 MiB each.
+        (16, 24, 24, "auto", "threads"),
+        (17, 12, 8, "serial", "serial"),
+        (16, 12, 8, "threads", "threads"),
+    ],
+)
+def test_numba_sweep_scheduling(monkeypatch, qubits, rows, workers, kernels, expected):
+    # Numerical results cannot distinguish compiled sweeps from Python dispatch.
+    backend = Simulator("SV", runtime="numba")
+    engine = backend._engine
+    caps = engine.capabilities
+    capacity = 1 if workers == 1 else 24
+    monkeypatch.setattr(
+        engine,
+        "_capabilities",
+        replace(caps, kernels=replace(caps.kernels, thread_capacity=capacity)),
+    )
+    theta = fq.Parameter("theta")
+    program = fq.Program(qubits)
+    program.add(ops.RY(theta), 0)
+    plan, _ = backend._prepare_program(
+        program, parameter_values={theta: np.linspace(0, np.pi, rows)}
+    )
+    policy = engine._select_policy(
+        plan,
+        context=_RunContext(
+            request=_ResultRequest(counts=False, final_state=True),
+            system_dims=(2,) * qubits,
+            n_clbits=0,
+            shots=1,
+            seed=None,
+        ),
+        simulation_config=_SimulationConfig(
+            max_workers=workers, kernel_parallelism=kernels
+        ),
+        initial_state=EvolutionState(),
+    )
+
+    assert policy.workflow == "numba_single_pass"
+    assert policy.kernel_strategy == expected
+    limit = 1 if expected == "serial" else workers
+    assert policy.worker_limit == (
+        min(rows, limit) if expected == "adaptive" else limit
+    )
+
+
 def test_process_worker_capacity_follows_the_cpu_affinity_mask(monkeypatch):
     from fatqat.simulator._engine.engines.numpy_engine import NumpySVEngine
 

@@ -7,7 +7,7 @@ import pytest
 
 import fatqat as fq
 import fatqat.operations as ops
-import fatqat.simulator.simulator as simulator_module
+import fatqat.simulator._execution_contract as execution_contract
 from fatqat.errors import (
     BackendExecutionError,
     BackendValidationError,
@@ -75,7 +75,14 @@ def test_exact_scalar_parameter_sweep_matches_explicit_runs():
     assert [result.get_standard_error() for result in swept] == [0.0, 0.0, 0.0]
 
 
-def test_qnn_shaped_vector_sweep_preserves_multi_observable_shape():
+@pytest.mark.parametrize("kernels", ["auto", "threads"])
+def test_qnn_shaped_vector_sweep_preserves_multi_observable_shape(kernels):
+    if kernels == "threads":
+        from fatqat.simulator._engine.engines import numba_engine
+
+        if numba_engine._MAX_THREADS < 2:
+            pytest.skip("Numba exposes no parallel thread capacity")
+
     program, features, theta = _parameterized_template()
     feature_batch = np.array([[0.1, 0.2], [0.4, 0.5], [0.7, 0.8]])
     theta_value = np.array([0.3, 0.6])
@@ -91,6 +98,11 @@ def test_qnn_shaped_vector_sweep_preserves_multi_observable_shape():
         program,
         observables,
         {features: feature_batch, theta: theta_batch},
+        execution_config=(
+            {"kernel_parallelism": "threads", "max_workers": 2, "fusion": True}
+            if kernels == "threads"
+            else None
+        ),
     ).result()
     explicit = [
         estimator.run(
@@ -120,7 +132,7 @@ def test_sampled_sweep_matches_same_seed_repeated_runs(monkeypatch, noisy, chunk
     # Noise makes a statevector run stochastic, so every term reruns the plan.
     # A tiny state budget samples deterministic base states one row at a time.
     if chunk_bytes is not None:
-        monkeypatch.setattr(simulator_module, "_SAMPLED_BASE_STATE_BYTES", chunk_bytes)
+        monkeypatch.setattr(execution_contract, "_SWEEP_STATE_BYTES", chunk_bytes)
     angle = fq.Parameter("angle")
     program = fq.Program(1)
     program.add(ops.RY(angle), 0)

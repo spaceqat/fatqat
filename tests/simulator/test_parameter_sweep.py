@@ -24,7 +24,8 @@ from fatqat.implementation import MatrixImplementationMap
 from fatqat.operations import Operation
 from fatqat.resource_layout import ResourceLayout
 from fatqat.result import Result
-from fatqat.simulator import Simulator
+from fatqat.simulator import BasisState, Simulator
+from fatqat.simulator import _execution_contract
 from fatqat.simulator._engine.binding import _bind_parameter_batch
 
 
@@ -100,7 +101,9 @@ def test_sweep_returns_each_rows_final_classical_state():
     ]
 
 
-def test_vector_and_multiple_parameter_batches_match_explicit_loop():
+def test_vector_and_multiple_parameter_batches_match_explicit_loop(monkeypatch):
+    # Each chunk must restart from the requested basis state.
+    monkeypatch.setattr(_execution_contract, "_SWEEP_STATE_BYTES", 1)
     program, angles, bias = _rotation_template()
     bindings = {
         bias: np.array([0.3, 0.4, 0.5]),
@@ -109,6 +112,7 @@ def test_vector_and_multiple_parameter_batches_match_explicit_loop():
     backend = Simulator("SV")
     options = {
         "shots": 0,
+        "initial_state": BasisState({program.quantum_registers[0][0]: 1}),
         "result_config": {"counts": False, "final_state": True},
     }
 
@@ -269,7 +273,9 @@ def test_every_builtin_parametric_gate_matches_explicit_loop(
         )
 
 
-def test_counts_match_explicit_loop():
+def test_counts_match_explicit_loop(monkeypatch):
+    # Fit three rows per chunk. The last row still restarts the same seed.
+    monkeypatch.setattr(_execution_contract, "_SWEEP_STATE_BYTES", 3 * 2 * 16)
     theta = fq.Parameter("theta")
     program = fq.Program(1, 1)
     program.add(ops.RY(theta), 0)
@@ -703,6 +709,9 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     qubits = fq.QuantumRegister(2)
     qutrit = fq.QuantumRegister(1, dim=3)
     program = fq.Program([qubits, qutrit])
+    # Shared dense and permutation gates surround row-specific products.
+    program.add(ops.H, qubits[1])
+    program.add(ops.CX, (qubits[1], qubits[0]))
     # Fixed dense factors before and between varying phases need a dense slot.
     program.add(ops.SX, qubits[0])
     program.add(ops.RZ(c), qubits[0])
@@ -728,13 +737,18 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     program.add(ops.SubspaceRY(b, (1, 2)), qutrit[0])
     program.add(ops.CX, (control, target))
     program.add(ops.SubspaceRZ(c, (0, 1)), qutrit[0])
+    program.add(ops.S, target)
+    program.add(ops.H, control)
     values = np.random.default_rng(4).uniform(-np.pi, np.pi, (3, 5))
     bindings = {a: values[0], b: values[1], c: values[2]}
 
     swept = (
         Simulator("SV")
         .run_sweep(
-            program, bindings, execution_config={"fusion": fusion}, **_STATE_ONLY
+            program,
+            bindings,
+            execution_config={"fusion": fusion, "max_workers": 2},
+            **_STATE_ONLY,
         )
         .result()
     )

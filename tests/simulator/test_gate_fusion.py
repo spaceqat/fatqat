@@ -763,6 +763,28 @@ def test_sweep_binds_each_row_after_regrouping_fixed_gates(monkeypatch, runtime)
     np.testing.assert_allclose(rows[1].get_statevector(), [0, 0, -1j, 0], atol=1e-12)
 
 
+def test_compiled_sweep_combines_fixed_product_and_varying_phase(monkeypatch):
+    # SX squared is a permutation. Its phase must still change in every row.
+    _force_limits(monkeypatch, "SV", "numba", FORCED_AWARE)
+    theta = fq.Parameter("theta")
+    program = fq.Program(1)
+    program.add(ops.SX, 0)
+    program.add(ops.SX, 0)
+    program.add(ops.Phase(theta), 0)
+    backend = Simulator("SV", runtime="numba")
+    angles = np.array([0.0, 0.7, -1.2])
+    plan, _ = backend._prepare_program(program, parameter_values={theta: angles})
+    assert schedule(plan, (2,), FORCED_AWARE, formula_max_dim=2) == ((0, 1, 2),)
+
+    rows = backend.run_sweep(
+        program, {theta: angles}, execution_config={"fusion": True}
+    ).result()
+    for row, angle in zip(rows, angles, strict=True):
+        np.testing.assert_allclose(
+            row.get_statevector(), [0, np.exp(1j * angle)], atol=1e-12
+        )
+
+
 def test_compiled_shot_sweep_updates_merged_and_conditioned_gates(monkeypatch):
     # A fixed prefix shifts the varying gates. Two angles then contribute
     # to one product, while the gate after measurement stays independent.
