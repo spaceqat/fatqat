@@ -14,7 +14,8 @@ from a finite number of measurement shots.
 
 The examples below use the general-purpose `Simulator` and two Bell states.
 Adding a `Z` operation to the Bell circuit changes its relative phase while
-leaving its computational-basis probabilities unchanged:
+leaving its computational-basis probabilities unchanged. Run both programs
+together and unpack the results in the same order.
 
 ```pycon
 >>> import numpy as np
@@ -26,8 +27,10 @@ leaving its computational-basis probabilities unchanged:
 >>> phase_flipped = bell.copy()
 >>> phase_flipped.add(ops.Z, 0)
 >>> backend = fq.simulator.Simulator(method="statevector")
->>> state = backend.run(bell).result().get_statevector()
->>> flipped_state = backend.run(phase_flipped).result().get_statevector()
+>>> programs = [bell, phase_flipped]
+>>> original, flipped = backend.run(programs).result()
+>>> state = original.get_statevector()
+>>> flipped_state = flipped.get_statevector()
 >>> np.round(np.abs(state) ** 2, 6).tolist()
 [0.5, 0.0, 0.0, 0.5]
 >>> np.round(np.abs(flipped_state) ** 2, 6).tolist()
@@ -47,24 +50,24 @@ For Z, `|0>` corresponds to `+1` and `|1>` to `-1`.
 along X. An expectation of `+1` means the outcomes always agree, while `-1`
 means they are always opposite.
 
-Pass a list of observables to calculate both correlations in one request:
+Pass both programs and both observables to calculate the two correlations
+for each state.
 
 ```pycon
 >>> zz = fq.Observable([("ZZ", 1.0)])
 >>> xx = fq.Observable([("XX", 1.0)])
 >>> estimator = fq.Estimator(backend)
->>> bell_result = estimator.run(bell, [zz, xx], shots=0).result()
->>> flipped_result = estimator.run(phase_flipped, [zz, xx], shots=0).result()
+>>> bell_result, flipped_result = estimator.run(programs, [zz, xx], shots=0).result()
 >>> np.round(bell_result.get_expectation(), 6).tolist()
 [1.0, 1.0]
 >>> np.round(flipped_result.get_expectation(), 6).tolist()
 [1.0, -1.0]
 ```
 
-The results follow the order `[zz, xx]`. Both states have `ZZ = 1`: their Z
-outcomes always agree. The `XX` values distinguish them. X outcomes always
-agree for the original Bell state and are always opposite for the
-phase-flipped state.
+Each result gives the correlations in the order `[zz, xx]`. Both states have
+`ZZ = 1`, so their Z outcomes always agree. The `XX` values distinguish them.
+X outcomes always agree for the original Bell state and are always opposite
+for the phase-flipped state.
 
 Each tuple in an `Observable` contains a Pauli label and its real coefficient.
 Labels follow qubit order from left to right, and `I` is the identity:

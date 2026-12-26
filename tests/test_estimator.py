@@ -14,6 +14,7 @@ from fatqat.errors import (
     ResultFieldUnavailableError,
     UnsupportedOperationError,
 )
+from fatqat.implementation import MatrixImplementationMap
 from fatqat.job import Job
 from fatqat.observable import Observable, Projector
 
@@ -354,6 +355,24 @@ def test_sequence_of_observables_returns_an_array():
     assert values == pytest.approx([1.0, 1.0, 0.0], abs=1e-12)
 
 
+def test_run_program_batch_applies_all_observables_to_each_program():
+    ground = fq.Program(2)
+    observables = [Observable([(label, 1.0)]) for label in ("ZZ", "XX", "ZI")]
+    estimator = _estimator()
+
+    results = estimator.run([ground, _bell()], observables).result()
+    np.testing.assert_allclose(
+        [result.get_expectation() for result in results],
+        [[1, 0, 1], [1, 1, 0]],
+        atol=1e-12,
+    )
+    single = estimator.run([ground], observables[0]).result()
+    assert isinstance(single, list)
+    assert len(single) == 1
+    assert np.ndim(single[0].get_expectation()) == 0
+    assert single[0].get_expectation() == pytest.approx(1.0)
+
+
 def test_one_element_sequence_still_returns_an_array():
     values = _estimator().run(_bell(), [Observable([("ZZ", 1.0)])]).result()
 
@@ -399,6 +418,19 @@ def test_observable_factors_must_name_program_subsystems():
     # Unnamed subsystems carry the identity: Z on qubit 0 of a Bell pair.
     shorter = _estimator().run(_bell(), Observable([("Z", 1.0)])).result()
     assert shorter.get_expectation() == pytest.approx(0.0, abs=1e-12)
+
+
+def test_run_program_batch_checks_shared_observables_before_execution():
+    def unexpected_matrix(operation, targets):
+        pytest.fail("the first program ran before the second was validated")
+
+    rules = MatrixImplementationMap()
+    rules.add(ops.H, unexpected_matrix)
+    estimator = fq.Estimator(fq.simulator.Simulator(implementation_map=rules))
+    first = fq.Program(2)
+    first.add(ops.H, 0)
+    with pytest.raises(BackendValidationError, match="names subsystem 1"):
+        estimator.run([first, fq.Program(1)], Observable([("ZZ", 1.0)]))
 
 
 def test_factors_are_checked_against_subsystem_dimensions():

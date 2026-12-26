@@ -76,6 +76,27 @@ the final state of a single sampled trajectory, request
 `result_config={"final_state": True}` with `shots=1`. See [Result](result.md)
 for the available fields and their accessors.
 
+To run several independent programs, pass a sequence. Programs can have
+different widths and default outputs. Here the first result has measurement
+counts and the second has the state of a single qubit.
+
+```pycon
+>>> flip = fq.Program(1)
+>>> flip.add(ops.X, 0)
+>>> measured, state = simulator.run(
+...     [bell, flip], shots=100, execution_config={"seed": 42}
+... ).result()
+>>> sum(measured.get_counts().values())
+100
+>>> state.get_statevector().tolist()
+[0j, (1+0j)]
+```
+
+Each program uses its own default layout or its compiled layout. An explicit
+`resource_layout` must work for every program and cannot be combined with an
+`ExecutableProgram`. See [Run several programs](job.md#run-several-programs)
+for result ordering and seeds.
+
 The simulator starts in the ground state by default. Pass a
 [`BasisState`][fatqat.simulator.BasisState] as `initial_state` to select a
 level for each subsystem by register reference.
@@ -119,6 +140,7 @@ Use `implementation_map` to supply your own matrices, channels, or
 
 ::: fatqat.simulator.Simulator
     options:
+      overloads_only: true
       inherited_members: true
       show_bases: false
       merge_init_into_class: true

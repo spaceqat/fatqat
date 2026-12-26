@@ -15,10 +15,19 @@ backends and [`Estimator`][fatqat.Estimator] are already complete. Call
 [`result()`][fatqat.Job.result] to read the value or raise the execution error
 stored in the job.
 
-A successful single run returns one [`Result`][fatqat.Result] through `result()`.
-A successful sweep returns a list in input order. Invalid inputs can raise before
-a job is returned. Whether an execution error is raised immediately or stored in a
-job depends on the backend's error-handling option.
+## Run several programs
+
+On built-in simulators, pulse emulators and estimators, `run(program).result()`
+returns one [`Result`][fatqat.Result]. Pass a nonempty sequence of fully bound
+programs to get a list in input order, even for `[program]`. A parameter sweep
+returns one result per binding row for a single template.
+
+Programs run independently with the same options. An explicit seed `s` gives
+program `i` the seed `s + i`, starting at zero. Omitting the seed uses fresh
+entropy.
+
+Validation errors raise directly. Execution errors follow the backend's
+error policy. A failed job never returns partial results.
 
 ## API reference
 

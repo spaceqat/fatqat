@@ -11,8 +11,9 @@ class Job(Generic[T]):
     """Hold the result of a completed submission.
 
     Built-in backends and estimators return completed jobs.
-    Call ``result()`` to obtain a ``Result`` for one run or a list of results
-    for a sweep. If the job holds an execution error, ``result()`` raises it.
+    Call ``result()`` to obtain a ``Result`` for a single program or an ordered
+    list of results for a sequence of programs or a parameter sweep.
+    If the job holds an execution error, ``result()`` raises it.
 
     Attributes:
         status: ``"DONE"`` for a successful submission or ``"ERROR"`` for a

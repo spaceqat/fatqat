@@ -314,6 +314,20 @@ def test_backend_exposes_no_legacy_discovery_method(model):
     assert model.control.detuning() == backend.model.control.detuning()
 
 
+def test_run_program_batch_resolves_output_defaults_independently(model):
+    backend = _backend(model)
+    measured = fq.Program(2, 2)
+    measured.measure_all()
+
+    state, counts = backend.run(
+        [fq.Program(2), measured], shots=5, execution_config={"seed": 7}
+    ).result()
+
+    np.testing.assert_allclose(state.get_statevector().full().ravel(), [1, 0, 0, 0])
+    assert counts.get_counts() == {"00": 5}
+    assert counts.metadata["execution_config"]["seed"] == 8
+
+
 def test_program_binding_requires_exact_binary_arrangement_site_count(model):
     backend = _backend(model)
     for program_size in (1, 3):
