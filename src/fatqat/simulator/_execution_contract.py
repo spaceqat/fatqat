@@ -173,6 +173,8 @@ class _GateFusionLimits:
     Attributes:
         min_size: Minimum physical dimension times the number of evolutions
             sharing a product. Deferred sampling counts as one evolution.
+            For a varying multi-target gate paired with a channel, only
+            the physical dimension counts.
         max_dim: Largest local Hilbert dimension of a merged target set.
         structure_aware: A dense block can absorb diagonal or permutation
             gates on the same targets. Once it can no longer widen, it can
@@ -205,7 +207,7 @@ class _KernelCapabilities:
     # Plan materialization can combine compatible operations.
     # This does not enable or disable compiled multi-shot execution.
     supports_fusion: bool
-    # Bounds on gate runs, independent of gate/channel composition.
+    # Bounds on gate runs and eligible gate/channel pairs.
     gate_fusion: _GateFusionLimits | None = None
     # Fold a gate into a following Kraus channel on identical ordered targets.
     # Only deterministic channel engines opt in. Where present, the gate

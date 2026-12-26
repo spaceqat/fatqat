@@ -258,6 +258,23 @@ def test_fuse_gate_channels_leaves_unfusable_pairs_untouched():
     assert _same_steps(fuse_blocks(plan, blocks, (2, 2)), plan)
 
 
+@pytest.mark.parametrize("qubits, expected", [(6, ((0,), (1,))), (7, ((0, 1),))])
+def test_noisy_cphase_sweep_uses_physical_size_for_fusion(qubits, expected):
+    theta = fq.Parameter("theta")
+    program = fq.Program(qubits)
+    program.add(ops.CPhase(theta), (0, 1))
+    noise = NoiseModel()
+    noise.add(Depolarizing(p=0.015), operation=ops.CPhase)
+    backend = Simulator("DM", runtime="numba", noise=noise)
+    plan, _ = backend._prepare_program(
+        program, parameter_values={theta: np.array([0.2, 0.7])}
+    )
+    limits = backend._engine.capabilities.kernels.gate_fusion
+    # Repeated shots must not push a six-qubit system across the threshold.
+    blocks = schedule(plan, (2,) * qubits, limits, fuse_channels=True, repetitions=64)
+    assert blocks == expected
+
+
 def _sweep_plan():
     """A lowered two-qubit plan whose RZ, RX, and RZ steps await binding."""
     theta = fq.Parameter("theta")
