@@ -173,8 +173,8 @@ class _GateFusionLimits:
     Attributes:
         min_size: Minimum physical dimension times the number of evolutions
             sharing a product. Deferred sampling counts as one evolution.
-            For a varying multi-target gate paired with a channel, only
-            the physical dimension counts.
+            For a varying gate of local dimension greater than two paired
+            with a channel, only the physical dimension counts.
         max_dim: Largest local Hilbert dimension of a merged target set.
         structure_aware: A dense block can absorb diagonal or permutation
             gates on the same targets. Once it can no longer widen, it can

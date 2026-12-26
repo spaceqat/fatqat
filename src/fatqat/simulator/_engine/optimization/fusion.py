@@ -331,24 +331,22 @@ def _is_channel_pair(
     physical_size: int,
 ) -> bool:
     """Only unconditional pairs in the same local basis can share Kraus operators."""
-    # Rebuilding a multi-target channel for each parameter row can cost
-    # more than the saved density-matrix pass on a small system.
-    if (
-        limits is not None
-        and physical_size < limits.min_size
-        and isinstance(step, ApplyParametricMatrixStep)
-        and len(step.target_indices) > 1
-    ):
-        return False
-    return (
+    if not (
         isinstance(channel, ApplyChannelStep)
         and channel.condition is None
         and _is_gate(step)
         and step.target_indices == channel.target_indices
-        and (
-            limits is None
-            or _local_dim(step.target_indices, system_dims) <= limits.max_dim
-        )
+    ):
+        return False
+    if limits is None:
+        return True
+    # Rebuilding a channel per row can outweigh the saved pass on small
+    # systems. One four-level target costs as much as a pair of qubits.
+    local_dim = _local_dim(step.target_indices, system_dims)
+    return local_dim <= limits.max_dim and (
+        local_dim <= 2
+        or physical_size >= limits.min_size
+        or not isinstance(step, ApplyParametricMatrixStep)
     )
 
 
