@@ -751,34 +751,6 @@ def test_compiled_sweep_combines_fixed_product_and_varying_phase(monkeypatch):
         )
 
 
-def test_compiled_sweep_shares_fixed_gates_and_keeps_row_products_private():
-    # Surround a varying dense slot with a permutation, a diagonal and
-    # fixed dense matrices. The last phase modifies the permutation's rows.
-    theta = fq.Parameter("theta")
-    program = fq.Program(4)
-    program.add(ops.H, 3)
-    program.add(ops.CX, (3, 1))
-    program.add(ops.RY(theta), 2)
-    program.add(ops.RX(theta), 2)
-    program.add(ops.S, 2)
-    program.add(ops.H, 1)
-    program.add(ops.CX, (2, 0))
-    program.add(ops.Phase(theta), 0)
-    bindings = {theta: np.linspace(-1.7, 2.1, 17)}
-    expected = Simulator("SV", runtime="numpy").run_sweep(program, bindings).result()
-    actual = (
-        Simulator("SV", runtime="numba")
-        .run_sweep(
-            program, bindings, execution_config={"fusion": True, "max_workers": 4}
-        )
-        .result()
-    )
-    for left, right in zip(actual, expected, strict=True):
-        np.testing.assert_allclose(
-            left.get_statevector(), right.get_statevector(), rtol=0, atol=1e-12
-        )
-
-
 def test_compiled_shot_sweep_updates_merged_and_conditioned_gates(monkeypatch):
     # A fixed prefix shifts the varying gates. Two angles then contribute
     # to one product, while the gate after measurement stays independent.

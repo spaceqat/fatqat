@@ -133,10 +133,8 @@ Parameter scans and variational algorithms repeatedly run the same circuit
 with different angles. Express those angles as `Parameter` objects and pass
 the values to `run_sweep()`: the simulator can share preparation across the batch.
 
-Requesting final states retains one state per parameter point. For example,
-200 final 16-qubit statevectors in complex128 take 200 MiB. If you only need
-counts, set `result_config={"counts": True, "final_state": False}`. Use an
-estimator sweep when you only need energies or correlations. See
+Requesting final states retains one state per parameter point. For a
+16-qubit statevector in `complex128`, 200 points take 200 MiB. See
 [Sweep without rebuilding](simulation.md#sweep-without-rebuilding) for a
 worked example.
 
@@ -159,13 +157,8 @@ and the [Estimator API](../api/estimator.md#parameter-sweeps) for sweeps.
 
 ## Match parallelism to the work
 
-Start with automatic execution settings. For a Numba statevector sweep,
-use `max_workers` to limit concurrency while leaving the simulator free to
-parallelize across parameter rows. Each active row needs its own state.
-Setting `kernel_parallelism="threads"` instead assigns workers to gates
-within one row at a time.
-
-Choose these options in `execution_config`:
+Start with automatic execution settings. For explicit control, set these
+options in `execution_config`:
 
 | Workload | Parallelism |
 | --- | --- |
@@ -173,6 +166,10 @@ Choose these options in `execution_config`:
 | One large state with Numba | `kernel_parallelism="threads"`, `shot_parallelism="serial"` |
 | Independent shots, counts only | `shot_parallelism="threads"` for compatible Numba statevector runs, or `"processes"` for other supported workloads; keep kernel parallelism serial |
 | Little total work, or a serial timing baseline | Set both `kernel_parallelism` and `shot_parallelism` to `"serial"` |
+
+In a Numba statevector sweep, each concurrent parameter row needs its own
+state. To process one row at a time and use the workers within each gate,
+set `kernel_parallelism="threads"`.
 
 A deterministic circuit with terminal measurements evolves once and samples
 its output distribution. Increasing its shot count does not repeat the whole

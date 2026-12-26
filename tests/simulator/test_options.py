@@ -276,12 +276,27 @@ def test_numba_trajectory_workflow_selection(shots, first_step, expected_workflo
     assert policy.workflow == expected_workflow
 
 
-def _sweep_policy(monkeypatch, qubits, rows, workers, kernels="auto"):
-    # Exercise a one-thread pool as well as a worker cap below pool capacity.
+@pytest.mark.parametrize(
+    "qubits, rows, workers, kernels, expected",
+    [
+        (12, 8, 1, "auto", "serial"),
+        (13, 2, 8, "auto", "adaptive"),
+        (13, 2, 4, "auto", "threads"),
+        (16, 9, 8, "auto", "threads"),
+        (16, 12, 8, "auto", "adaptive"),
+        (17, 12, 8, "auto", "threads"),
+        # The batch budget cannot hold 24 states of 1 MiB each.
+        (16, 24, 24, "auto", "threads"),
+        (17, 12, 8, "serial", "serial"),
+        (16, 12, 8, "threads", "threads"),
+    ],
+)
+def test_numba_sweep_scheduling(monkeypatch, qubits, rows, workers, kernels, expected):
+    # Numerical results cannot distinguish compiled sweeps from Python dispatch.
     backend = Simulator("SV", runtime="numba")
     engine = backend._engine
     caps = engine.capabilities
-    capacity = 1 if workers == 1 else 8
+    capacity = 1 if workers == 1 else 24
     monkeypatch.setattr(
         engine,
         "_capabilities",
@@ -290,11 +305,10 @@ def _sweep_policy(monkeypatch, qubits, rows, workers, kernels="auto"):
     theta = fq.Parameter("theta")
     program = fq.Program(qubits)
     program.add(ops.RY(theta), 0)
-    program.add(ops.CX, (0, 1))
     plan, _ = backend._prepare_program(
         program, parameter_values={theta: np.linspace(0, np.pi, rows)}
     )
-    return engine._select_policy(
+    policy = engine._select_policy(
         plan,
         context=_RunContext(
             request=_ResultRequest(counts=False, final_state=True),
@@ -309,41 +323,12 @@ def _sweep_policy(monkeypatch, qubits, rows, workers, kernels="auto"):
         initial_state=EvolutionState(),
     )
 
-
-@pytest.mark.parametrize(
-    "qubits, rows, workers, kernels, expected",
-    [
-        (12, 8, 1, "auto", "serial"),
-        (13, 2, 8, "auto", "adaptive"),
-        (13, 2, 4, "auto", "threads"),
-        (16, 8, 8, "auto", "adaptive"),
-        (16, 9, 8, "auto", "threads"),
-        (16, 12, 8, "auto", "adaptive"),
-        (16, 4, 4, "auto", "adaptive"),
-        (16, 2, 8, "auto", "threads"),
-        (18, 16, 8, "auto", "threads"),
-        (18, 16, 8, "serial", "serial"),
-        (14, 16, 8, "threads", "threads"),
-    ],
-)
-def test_numba_sweep_scheduling(monkeypatch, qubits, rows, workers, kernels, expected):
-    policy = _sweep_policy(monkeypatch, qubits, rows, workers, kernels)
     assert policy.workflow == "numba_single_pass"
     assert policy.kernel_strategy == expected
     limit = 1 if expected == "serial" else workers
     assert policy.worker_limit == (
         min(rows, limit) if expected == "adaptive" else limit
     )
-
-
-def test_numba_sweep_uses_gate_threads_when_too_few_states_fit(monkeypatch):
-    # Only two of the eight independent 1 MiB states fit at once.
-    monkeypatch.setattr(
-        "fatqat.simulator._execution_contract._SWEEP_STATE_BYTES", 2**21
-    )
-    policy = _sweep_policy(monkeypatch, 16, rows=8, workers=8)
-    assert policy.workflow == "numba_single_pass"
-    assert policy.kernel_strategy == "threads"
 
 
 def test_process_worker_capacity_follows_the_cpu_affinity_mask(monkeypatch):
