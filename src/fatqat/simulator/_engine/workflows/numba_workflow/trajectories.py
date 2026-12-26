@@ -669,7 +669,7 @@ def _apply_matrix_step(
     strides = comp_stride_flat[comp_start:comp_end]
     dims = comp_dim_flat[comp_start:comp_end]
     cosets = size // d
-    if gate_workers is None or gate_workers == 1 or cosets <= 1:
+    if gate_workers is None or cosets <= 1:
         _apply_resolved_range(
             state, code, matrix, columns, values, offsets, strides, dims, 0, cosets
         )

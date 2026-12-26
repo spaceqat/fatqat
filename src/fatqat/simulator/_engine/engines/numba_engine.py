@@ -512,10 +512,10 @@ class NumbaSVEngine(_NdarrayEngine):
                 self._build_apply_layout,
                 self._matrix_structures.resolve,
                 blocks=blocks,
+                # With one worker the row kernel runs serially. It avoids
+                # checking for gate threads on every matrix application.
                 gate_workers=(
-                    policy.worker_limit
-                    if policy.kernel_strategy == "threads" or policy.worker_limit == 1
-                    else None
+                    policy.worker_limit if policy.kernel_strategy == "threads" else None
                 ),
             )
             return _NumbaSinglePassExecution(batch, sampling)

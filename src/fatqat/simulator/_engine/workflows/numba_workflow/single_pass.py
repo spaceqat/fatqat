@@ -361,8 +361,8 @@ def _run_sv_batch(
         if not pg_stride[p] and private_ptr[gate] < 0:
             private_ptr[gate] = private_size
             private_size += ap_dim[gate] ** 2
-    # Each returned state owns its storage. For exact energies, serial
-    # entries can reuse one state while parallel entries need private states.
+    # Each returned state owns its storage. For exact energies, gate workers
+    # share one state across entries, while row workers need private states.
     n_states = n_entries if not expectations.shape[1] else int(gate_workers is not None)
     states = [np.empty(state_size, dtype=np.complex128) for _ in range(n_states)]
     for entry in prange(n_entries):  # pylint: disable=not-an-iterable
@@ -451,11 +451,7 @@ def _run_sv_batch(
                     gate_workers,
                 )
         if expectations.shape[1]:
-            if (
-                gate_workers is None
-                or gate_workers == 1
-                or observables.masks.shape[0] <= 1
-            ):
+            if gate_workers is None or observables.masks.shape[0] <= 1:
                 _contract_qubit_observables(state, observables, expectations[entry])
             else:
                 expectations[entry] = _parallel_qubit_expectations(state, observables)
