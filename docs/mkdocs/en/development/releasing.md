@@ -33,7 +33,7 @@ Open the PR against the release branch. Run the [contribution checks](https://gi
 The release workflow produces two files, a wheel for installation and a source archive. Build them from the merged release branch first so you can try a clean installation before publishing.
 
 1. Open [Build and optionally publish to PyPI](https://github.com/spaceqat/fatqat/actions/workflows/build.yaml) in `spaceqat/fatqat`.
-2. Choose **Run workflow**, select the release branch, and leave `confirm_ref` blank. This runs the build and Twine checks only.
+2. Choose **Run workflow** and select the release branch. Manual runs build and check the distributions without publishing them.
 3. When the run succeeds, download and unpack the **distributions** artifact. Check that it contains the wheel and source archive for the intended version.
 
 Install the downloaded wheel in a fresh Python environment, from a directory outside the source checkout. Replace the example path below with the path to the wheel.
@@ -53,11 +53,9 @@ Save the draft so the notes can be reviewed. A new tag entered in the draft is c
 
 ## Publish the tagged version to PyPI
 
-Run the build workflow again, this time using the published tag. The workflow rebuilds the distributions from that tag and submits them to the PyPI publishing environment for approval.
+Publishing a GitHub release, including a pre-release, automatically starts the build workflow on its tag. The workflow rebuilds the distributions and checks that the tag matches the package version with a leading `v`. It rejects development versions and versions with a local suffix.
 
-1. In the workflow's branch/tag selector, select the **tag**. Enter the same tag, including the initial `v`, in `confirm_ref`. For example, for `0.2.0rc1`, both fields should read `v0.2.0rc1`.
-2. Start the run. The workflow checks that the confirmation matches the selected ref and that the tag matches the version in the built package. Development versions and versions with a local suffix are rejected.
-3. When the **publish** job requests approval, an authorized reviewer opens **Review deployments**, selects `pypi`, and clicks **Approve and deploy**. Allow for any wait timer configured on the environment.
+When the **publish** job requests approval, an authorized reviewer opens **Review deployments**, selects `pypi`, and clicks **Approve and deploy**. Allow for any wait timer configured on the environment.
 
 After the job succeeds, find the version in the [PyPI release history](https://pypi.org/project/fatqat/#history) and check that both files are listed. In a fresh environment, install the published version, substituting its package version for `<version>`. Repeat the version check and the small simulation you ran with the downloaded wheel.
 
