@@ -144,7 +144,8 @@ def schedule(
     threshold for fixed gates. A qubit phase enclosed by matching CX gates
     keeps its two values and applies them to the parity of the pair.
     """
-    size = prod(system_dims) * repetitions
+    physical_size = prod(system_dims)
+    size = physical_size * repetitions
     merge_gates = limits is not None and size >= limits.min_size
     merge_formulas = limits is not None and formula_max_dim is not None
     if not merge_gates and not fuse_channels:
@@ -171,7 +172,9 @@ def schedule(
         pair = (
             fuse_channels
             and index + 1 < len(plan)
-            and _is_channel_pair(step, plan[index + 1], system_dims, limits)
+            and _is_channel_pair(
+                step, plan[index + 1], system_dims, limits, physical_size
+            )
         )
         varying = isinstance(step, ApplyParametricMatrixStep)
         formula = merge_formulas and (
@@ -325,18 +328,30 @@ def _is_channel_pair(
     channel: ResolvedStep,
     system_dims: Sequence[int],
     limits: _GateFusionLimits | None,
+    physical_size: int,
 ) -> bool:
     """Only unconditional pairs in the same local basis can share Kraus operators."""
-    return (
+    if not (
         isinstance(channel, ApplyChannelStep)
         and channel.condition is None
         and _is_gate(step)
         and step.target_indices == channel.target_indices
-        and (
-            limits is None
-            or _local_dim(step.target_indices, system_dims) <= limits.max_dim
-        )
-    )
+    ):
+        return False
+    if limits is None:
+        return True
+    # Rebuilding a channel per row can outweigh the saved pass on small
+    # systems. One four-level target costs as much as a pair of qubits.
+    local_dim = _local_dim(step.target_indices, system_dims)
+    if local_dim > limits.max_dim:
+        return False
+    if local_dim <= 2 or not isinstance(step, ApplyParametricMatrixStep):
+        return True
+    # Saving a dense qutrit pass pays off earlier than saving a phase pass.
+    minimum = limits.min_size_dense_qutrit_channel
+    if local_dim == 3 and minimum is not None and _structure(step) == _DENSE:
+        return physical_size >= minimum
+    return physical_size >= limits.min_size
 
 
 def _structure(step: ApplyMatrixStep | ApplyParametricMatrixStep) -> int:

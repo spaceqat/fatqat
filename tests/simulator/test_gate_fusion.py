@@ -258,6 +258,40 @@ def test_fuse_gate_channels_leaves_unfusable_pairs_untouched():
     assert _same_steps(fuse_blocks(plan, blocks, (2, 2)), plan)
 
 
+@pytest.mark.parametrize(
+    "dim, width, gate, targets, fused",
+    [
+        (2, 6, ops.CPhase, (0, 1), False),
+        (2, 7, ops.CPhase, (0, 1), True),
+        (2, 2, ops.RZ, (0,), True),
+        (3, 3, ops.SubspaceRY, (0,), False),
+        (3, 4, ops.SubspaceRX, (0,), True),
+        (3, 4, ops.SubspaceRY, (0,), True),
+        (3, 4, ops.SubspaceRZ, (0,), False),
+        (3, 5, ops.SubspaceRZ, (0,), True),
+        (4, 3, ops.SubspaceRZ, (0,), False),
+        (4, 3, ops.SubspaceRY, (0,), False),
+        (4, 4, ops.SubspaceRZ, (0,), True),
+    ],
+)
+def test_noisy_sweep_fusion_uses_local_and_physical_dimensions(
+    dim, width, gate, targets, fused
+):
+    theta = fq.Parameter("theta")
+    program = fq.Program([fq.QuantumRegister(width, dim=dim)])
+    program.add(gate(theta) if dim == 2 else gate(theta, (0, 1)), targets)
+    noise = NoiseModel()
+    noise.add(Depolarizing(p=0.015), operation=gate)
+    backend = Simulator("DM", runtime="numba", noise=noise)
+    plan, _ = backend._prepare_program(
+        program, parameter_values={theta: np.array([0.2, 0.7])}
+    )
+    limits = backend._engine.capabilities.kernels.gate_fusion
+    # Repetitions must not push a small register across the threshold.
+    blocks = schedule(plan, (dim,) * width, limits, fuse_channels=True, repetitions=64)
+    assert len(blocks) == (1 if fused else 2)
+
+
 def _sweep_plan():
     """A lowered two-qubit plan whose RZ, RX, and RZ steps await binding."""
     theta = fq.Parameter("theta")
