@@ -55,6 +55,8 @@ Save the draft so the notes can be reviewed. A new tag entered in the draft is c
 
 Publishing a GitHub release, including a pre-release, automatically starts the build workflow on its tag. The workflow rebuilds the distributions and checks that the tag matches the package version with a leading `v`. It rejects development versions and versions with a local suffix.
 
+The tagged commit must also be in the release branch's history. For example, `v0.2.0rc1` must point to a commit on `v0.2.x`, even if the branch has since advanced.
+
 When the **publish** job requests approval, an authorized reviewer opens **Review deployments**, selects `pypi`, and clicks **Approve and deploy**. Allow for any wait timer configured on the environment.
 
 After the job succeeds, find the version in the [PyPI release history](https://pypi.org/project/fatqat/#history) and check that both files are listed. In a fresh environment, install the published version, substituting its package version for `<version>`. Repeat the version check and the small simulation you ran with the downloaded wheel.

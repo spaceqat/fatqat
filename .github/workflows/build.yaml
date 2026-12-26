@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -23,12 +25,13 @@ jobs:
           python -m build
           python -m twine check --strict dist/*
 
-      - name: Verify release tag and package version
+      - name: Verify release tag, package version, and branch
         if: github.event_name == 'release'
         run: |
           python -m pip install --no-deps dist/*.whl
           python - <<'PY'
           import os
+          import subprocess
           from importlib.metadata import version
           from packaging.version import Version
 
@@ -37,6 +40,11 @@ jobs:
               raise SystemExit("Development and local versions cannot be published to PyPI.")
           if os.environ["GITHUB_REF"] != f"refs/tags/v{release}":
               raise SystemExit("Tag and package version differ.")
+
+          branch = f"v{release.major}.{release.minor}.x"
+          ref = f"refs/remotes/origin/{branch}"
+          if subprocess.call(["git", "merge-base", "--is-ancestor", "HEAD", ref]):
+              raise SystemExit(f"Cannot verify that the tagged commit is on {branch}.")
           PY
 
       - uses: actions/upload-artifact@v7
