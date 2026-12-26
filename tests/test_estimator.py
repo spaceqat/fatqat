@@ -14,6 +14,7 @@ from fatqat.errors import (
     ResultFieldUnavailableError,
     UnsupportedOperationError,
 )
+from fatqat.implementation import MatrixImplementationMap
 from fatqat.job import Job
 from fatqat.observable import Observable, Projector
 
@@ -355,20 +356,21 @@ def test_sequence_of_observables_returns_an_array():
 
 
 def test_run_program_batch_applies_all_observables_to_each_program():
-    bell = _bell()
-    flipped = bell.copy()
-    flipped.add(ops.Z, 0)
-    observables = [Observable([("ZZ", 1.0)]), Observable([("XX", 1.0)])]
+    ground = fq.Program(2)
+    observables = [Observable([(label, 1.0)]) for label in ("ZZ", "XX", "ZI")]
     estimator = _estimator()
 
-    results = estimator.run([bell, flipped], observables).result()
+    results = estimator.run([ground, _bell()], observables).result()
     np.testing.assert_allclose(
-        [result.get_expectation() for result in results], [[1, 1], [1, -1]]
+        [result.get_expectation() for result in results],
+        [[1, 0, 1], [1, 1, 0]],
+        atol=1e-12,
     )
-    single = estimator.run([flipped], observables[1]).result()
+    single = estimator.run([ground], observables[0]).result()
     assert isinstance(single, list)
     assert len(single) == 1
-    assert single[0].get_expectation() == pytest.approx(-1)
+    assert np.ndim(single[0].get_expectation()) == 0
+    assert single[0].get_expectation() == pytest.approx(1.0)
 
 
 def test_one_element_sequence_still_returns_an_array():
@@ -419,13 +421,16 @@ def test_observable_factors_must_name_program_subsystems():
 
 
 def test_run_program_batch_checks_shared_observables_before_execution():
-    class UnavailableBackend:
-        def _run_expectation(self, *_args, **_kwargs):
-            pytest.fail("the second program cannot measure ZZ")
+    def unexpected_matrix(operation, targets):
+        pytest.fail("the first program ran before the second was validated")
 
-    estimator = fq.Estimator(UnavailableBackend())
+    rules = MatrixImplementationMap()
+    rules.add(ops.H, unexpected_matrix)
+    estimator = fq.Estimator(fq.simulator.Simulator(implementation_map=rules))
+    first = fq.Program(2)
+    first.add(ops.H, 0)
     with pytest.raises(BackendValidationError, match="names subsystem 1"):
-        estimator.run([_bell(), fq.Program(1)], Observable([("ZZ", 1.0)]))
+        estimator.run([first, fq.Program(1)], Observable([("ZZ", 1.0)]))
 
 
 def test_factors_are_checked_against_subsystem_dimensions():

@@ -17,24 +17,17 @@ stored in the job.
 
 ## Run several programs
 
-Pass a nonempty sequence of fully bound programs to `run()` on a built-in
-simulator, pulse emulator, or estimator. Each program starts independently.
-The job returns a list of [`Result`][fatqat.Result] objects in input order,
-including when the sequence contains just one program.
+On built-in simulators, pulse emulators and estimators, `run(program).result()`
+returns one [`Result`][fatqat.Result]. Pass a nonempty sequence of fully bound
+programs to get a list in input order, even for `[program]`. A parameter sweep
+returns one result per binding row for a single template.
 
-| Call | Value returned by `job.result()` |
-| --- | --- |
-| `run(program)` | One result |
-| `run([first, second])` | Two results in program order |
-| `simulator.run_sweep(template, bindings)` | One result per binding row for the same template |
-
-All programs use the same run options. For example, `shots=100` requests
-100 shots per measured program. An explicit seed `s` gives program `i` the
-seed `s + i`, with indices starting at zero. To replay the second program
-alone, use `s + 1`. Omitting the seed uses fresh entropy.
+Programs run independently with the same options. An explicit seed `s` gives
+program `i` the seed `s + i`, starting at zero. Omitting the seed uses fresh
+entropy.
 
 Validation errors raise directly. Execution errors follow the backend's
-error policy. If a program fails, the job never returns a partial list.
+error policy. A failed job never returns partial results.
 
 ## API reference
 
