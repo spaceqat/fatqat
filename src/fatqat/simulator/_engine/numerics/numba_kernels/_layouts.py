@@ -11,13 +11,13 @@ from math import prod
 
 import numpy as np
 from numba import config as numba_config
+from numba import get_num_threads, threading_layer
 
 # Numba fixes the launch pool's capacity at import time. ``set_num_threads``
 # changes only the active mask, so policy ceilings clamp to this configured
 # capacity rather than to whichever smaller mask the caller currently uses.
 _MAX_THREADS = int(numba_config.NUMBA_NUM_THREADS)
-# Independent sweep rows can occupy the workers even with serial gates.
-# A single statevector has no such alternative, so gates can thread earlier.
+# Single-state gates and compiled sweeps have different launch costs.
 _STATEVECTOR_GATE_GRAIN = 1 << 10
 _STATEVECTOR_GATE_MIN_SIZE = 1 << 12
 _GRAIN_TO_THREAD = 1 << 11  # statevector: min amplitudes per thread
@@ -119,12 +119,19 @@ def _build_unitary_apply_layout(
     ``batch_columns`` adds a never-targeted column dimension for a unitary
     buffer, so the matrix acts independently on every column.
     """
+    minimum = _MIN_SIZE_TO_THREAD
     if batch_columns:
         dims = (prod(dims),) + tuple(dims)
         targets = tuple(1 + target for target in targets)
-        minimum = _MIN_SIZE_TO_THREAD
-    else:
-        minimum = max(_STATEVECTOR_GATE_MIN_SIZE, max_workers * _STATEVECTOR_GATE_GRAIN)
+    elif max_workers > 1 and not force_parallel:
+        # Numba reports the selected threading layer only after pool startup.
+        get_num_threads()
+        floor = _STATEVECTOR_GATE_MIN_SIZE
+        if threading_layer() == "workqueue":
+            # Higher launch overhead needs more work per gate, especially
+            # when only two workers can share the state.
+            floor = 1 << 17 if max_workers == 2 else 1 << 16
+        minimum = max(floor, max_workers * _STATEVECTOR_GATE_GRAIN)
     return _build_apply_layout(
         dims, targets, minimum, max_workers=max_workers, force_parallel=force_parallel
     )
