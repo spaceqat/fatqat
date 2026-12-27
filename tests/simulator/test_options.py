@@ -282,6 +282,7 @@ def test_numba_trajectory_workflow_selection(shots, first_step, expected_workflo
         (12, 8, 1, "auto", "serial"),
         (13, 2, 8, "auto", "adaptive"),
         (13, 2, 4, "auto", "threads"),
+        (14, 9, 8, "auto", "adaptive"),
         (16, 9, 8, "auto", "threads"),
         (16, 12, 8, "auto", "adaptive"),
         (17, 12, 8, "auto", "threads"),

@@ -16,14 +16,10 @@ from numba import config as numba_config
 # changes only the active mask, so policy ceilings clamp to this configured
 # capacity rather than to whichever smaller mask the caller currently uses.
 _MAX_THREADS = int(numba_config.NUMBA_NUM_THREADS)
-# A coset walk goes parallel only once each worker thread would get at least
-# this many amplitudes of work; below that the parallel-region launch/sync cost
-# outweighs the memory-bandwidth-bound work it saves. Expressed per-thread so
-# the absolute floor scales with the core count (the dominant machine variable)
-# as ``_MAX_THREADS * grain``, not a fixed size. The grains reproduce the
-# previously hand-tuned 2^15 / 2^18 floors at ~16 threads; the density matrix's
-# 4^n pass is more bandwidth-bound, so it takes a larger grain. The floor
-# affects speed only - chunking is bit-identical - so a coarse grain suffices.
+# Independent sweep rows can occupy the workers even with serial gates.
+# A single statevector has no such alternative, so gates can thread earlier.
+_STATEVECTOR_GATE_GRAIN = 1 << 10
+_STATEVECTOR_GATE_MIN_SIZE = 1 << 12
 _GRAIN_TO_THREAD = 1 << 11  # statevector: min amplitudes per thread
 _GRAIN_TO_THREAD_DM = 1 << 14  # density matrix: min amplitudes per thread
 _MIN_SIZE_TO_THREAD = _MAX_THREADS * _GRAIN_TO_THREAD
@@ -126,8 +122,11 @@ def _build_unitary_apply_layout(
     if batch_columns:
         dims = (prod(dims),) + tuple(dims)
         targets = tuple(1 + target for target in targets)
+        minimum = _MIN_SIZE_TO_THREAD
+    else:
+        minimum = max(_STATEVECTOR_GATE_MIN_SIZE, max_workers * _STATEVECTOR_GATE_GRAIN)
     return _build_apply_layout(
-        dims, targets, max_workers=max_workers, force_parallel=force_parallel
+        dims, targets, minimum, max_workers=max_workers, force_parallel=force_parallel
     )
 
 

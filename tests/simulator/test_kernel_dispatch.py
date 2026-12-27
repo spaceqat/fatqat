@@ -314,6 +314,20 @@ def test_superop_csr_keeps_half_full_with_empty_rows(dim):
     assert _superop_csr(view) is None
 
 
+def test_single_state_gate_threading_uses_the_worker_limit():
+    from fatqat.simulator._engine.numerics.numba_kernels._layouts import (
+        _build_unitary_apply_layout,
+    )
+
+    def chunks(qubits, workers):
+        return _build_unitary_apply_layout((2,) * qubits, (0,), max_workers=workers)[-1]
+
+    assert chunks(11, 2) == 1
+    assert chunks(12, 4) == 4
+    assert chunks(12, 8) == 1
+    assert chunks(13, 8) == 8
+
+
 def test_choose_chunk_count_floor_scales_with_thread_count():
     # The parallel floor is per-thread (`_MAX_THREADS * _GRAIN_TO_THREAD`), so a
     # state stays serial just below it and splits across threads at it - the

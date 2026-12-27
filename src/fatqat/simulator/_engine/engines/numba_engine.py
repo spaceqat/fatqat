@@ -237,13 +237,14 @@ def _schedule_single_pass_sweep(
     )
     capacity = _sweep_chunk_rows(16 * max(size, varying))
     rows = _parameter_batch_size(parametric)
-    # A short last group leaves workers idle. Prefer gates when fewer than
-    # two thirds of the row slots are used, if each gate has enough work.
-    groups = (rows + workers - 1) // workers
-    if size >= workers * _GRAIN_TO_THREAD and (
+    # Below two-thirds occupancy, switch to threaded gates only if the
+    # unused row slots cost at least one parallel launch per real row.
+    idle = (-rows) % workers
+    floor = workers * _GRAIN_TO_THREAD
+    if size >= floor and (
         size > _MAX_PARALLEL_ROW_SIZE
         or capacity < workers
-        or 3 * rows < 2 * groups * workers
+        or (2 * idle > rows and idle * size >= rows * floor)
     ):
         return replace(
             policy,
