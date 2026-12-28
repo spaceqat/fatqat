@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.1.0a4 - 2026-12-26
+
+This alpha adds JSON program files, more ways to select register slots, and faster simulation of parameter sweeps and noisy circuits.
+
+### New features
+
+- **Program files:** save and reload a program with `Program.to_json()` and `Program.from_json()`, including unbound parameters, conditions, pulse operations, and metadata. The format is experimental. Load only trusted files because loading custom operations imports their Python modules.
+- **Register selections:** select register slots with slices, index lists, or Boolean masks. Use `fq.broadcast()` to give each selected slot its own gate parameters, or pass views to `Program.measure()` to pair qubits with classical outputs. A `Barrier` without targets now covers all quantum registers.
+- **Reset noise:** model imperfect state preparation by attaching noise to `Reset` in a `NoiseModel`. Gate-level simulators apply the noise immediately after reset. Pulse emulators reject it because reset has no pulse duration.
+
+### Performance
+
+- Gate fusion now supports statevector and density-matrix simulation on both NumPy and Numba. Enable it with `execution_config={"fusion": True}` to combine gates across independent operations and reuse the plan across a sweep. Fusion remains off by default and is unavailable when tracking atom occupancy. Thanks to @yjmaxpayne ([#94](https://github.com/spaceqat/fatqat/pull/94)).
+- Numba can now compile statevector trajectories with atom loss and reloading (`Put`). Set `shot_parallelism="threads"` in `execution_config` to run compatible `AtomArraySimulator` shots in parallel.
+- Sped up NumPy gate application and Pauli expectations, seeded Numba trajectories, and parameter sweeps. Numba estimator sweeps use less memory for exact and sampled expectations.
+- Improved density-matrix reset on Numba. Thanks to @JunkaiWang-TheoPhy ([#114](https://github.com/spaceqat/fatqat/pull/114)).
+- Numba density-matrix sweeps can fuse a fixed gate with its noise channel once for the whole sweep. Preparing sparse superoperators and depolarizing noise and decoding measurement outcomes also take less work. Thanks to @QingyunQian ([#121](https://github.com/spaceqat/fatqat/pull/121), [#122](https://github.com/spaceqat/fatqat/pull/122), [#123](https://github.com/spaceqat/fatqat/pull/123), [#124](https://github.com/spaceqat/fatqat/pull/124)).
+
+### Fixes
+
+- Pulse statevector simulations now sample each shot's reset independently. Three-level atom simulations now include the final virtual phase corrections in the returned state. Thanks to @QingyunQian ([#118](https://github.com/spaceqat/fatqat/pull/118), [#119](https://github.com/spaceqat/fatqat/pull/119)).
+- Fixed parking collisions and moves that split a column of atoms in the ZAP router. Thanks to @QingyunQian ([#120](https://github.com/spaceqat/fatqat/pull/120)).
+- Fixed integer overflow when decoding occupations in large fixed-photon-number bases. Thanks to @QingyunQian ([#125](https://github.com/spaceqat/fatqat/pull/125)).
+- `ReadoutConfusion` now normalizes validated probability columns to prevent sampling errors from `float32` rounding. Thanks to @QingyunQian ([#131](https://github.com/spaceqat/fatqat/pull/131)).
+- `run_sweep()` now accepts custom operations without parameters.
+
+### Documentation
+
+- Added a case study with an animated zoned neutral-atom processor, reorganized the guides and API reference by task, and added a coding agent skill for writing FatQat programs.
+- Updated the readout noise example to work with the default qubit layout. Thanks to @JunkaiWang-TheoPhy ([#117](https://github.com/spaceqat/fatqat/pull/117)).
+
+### Compatibility and migration
+
+- **Qiskit runtime:** the Qiskit `FatqatBackend` now uses the simulator default at job submission, initially Numba. Pass `runtime="numpy"` to keep the previous behavior.
+- **Register views:** all operations now accept register views. Remove checks and overrides of the deprecated `Operation.accepts_views`. Views compare equal when they select the same slots of the same register in the same order.
+- **Target validation:** for custom operations with a fixed number of targets, `Program.add()` calls `validate_targets()` on the first position of a view. Use `fq.broadcast()` for per-position values and validation.
+- **Dependency graphs:** `Program.dag()` now includes `Put`, `Pair`, and `Unpair` and preserves pulse ordering and classical reads before later writes. Use `Program.interaction_frequency()` for two-target gate counts that exclude device directives.
+- **QuTiP conversion:** use `fatqat.visualization.to_qutip_circuit()` for QuTiP-QIP circuit conversion. The old name, `to_qubit_circuit()`, still works with a deprecation warning.
+
+This is an alpha release; pin the exact version for reproducible studies.
+
 ## 0.1.0a3 - 2026-11-16
 
 This release adds linear-optics simulation, improves simulation performance, and extends support for custom operations, measurements, and observables.
