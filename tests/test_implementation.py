@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+import scipy.linalg
 
 import fatqat as fq
 import fatqat.operations as ops
@@ -16,6 +17,7 @@ from fatqat.implementation import (
 )
 from fatqat.implementation.matrix_map import _DimMatrix
 from fatqat.implementation.matrices import (
+    beam_splitter_matrix,
     cclock_matrix,
     clock_matrix,
     fourier_matrix,
@@ -611,6 +613,19 @@ def test_non_square_ndarray_still_rejected():
 def _qutrit_targets(n):
     reg = QuantumRegister(n, dim=3)
     return tuple(reg[i] for i in range(n))
+
+
+@pytest.mark.parametrize("theta", [0.0, -0.42])
+def test_beam_splitter_matches_full_truncated_generator(theta):
+    # Compare all sectors, including totals above the single-mode cutoff.
+    dim, phi = 7, 0.37
+    lower = np.diag(np.sqrt(np.arange(1, dim)), 1)
+    hop = np.exp(1j * phi) * np.kron(lower, lower.T)
+    expected = scipy.linalg.expm(theta * (hop - hop.conj().T))
+
+    np.testing.assert_allclose(
+        beam_splitter_matrix(dim, theta, phi), expected, rtol=0, atol=1e-12
+    )
 
 
 def test_clock_matrix_qutrit_phases():
