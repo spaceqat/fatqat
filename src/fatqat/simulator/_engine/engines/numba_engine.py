@@ -753,7 +753,9 @@ class NumbaDMEngine(_NdarrayEngine):
             and policy.fusion
             and policy.execution_path == "single_pass"
         ):
-            plan = _fuse_density_channels(plan, self._dims, self._superoperators)
+            blocks = fusion.density_channel_blocks(plan, self._dims)
+            if blocks is not None:
+                plan = _fuse_density_channels(blocks, self._dims, self._superoperators)
         targets = {
             tuple(step.target_indices)
             for step in plan

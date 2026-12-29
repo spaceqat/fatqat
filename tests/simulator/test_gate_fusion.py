@@ -227,20 +227,13 @@ def test_barrier_closes_block_and_keeps_identity(barrier):
 
 def test_density_channels_share_a_pass_across_disjoint_gates():
     # Equal outputs alone would not catch a disabled optimization.
-    from fatqat.simulator._engine.numerics.numba_kernels._fusion import (
-        _fuse_density_channels,
-    )
-    from fatqat.simulator._engine.numerics.numba_kernels._matrix_cache import (
-        _SuperoperatorCache,
-    )
-
     noise = steps.ApplyChannelStep((np.diag([1, 0.8]),), (0,))
     other = _gate((2,))
     reset = steps.ResetStep((0,))
     plan = (noise, _gate((1, 0)), other, noise, reset, noise)
-    fused = _fuse_density_channels(plan, (2,) * 8, _SuperoperatorCache())
-    assert fused[0].target_indices == (0, 1)
-    assert _same_steps(fused[1:], (other, reset, noise))
+    grouped, disjoint, barrier, tail = fusion.density_channel_blocks(plan, (2,) * 8)
+    assert _same_steps(grouped, (noise, plan[1], noise))
+    assert _same_steps((*disjoint, *barrier, *tail), (other, reset, noise))
 
 
 def test_noisy_density_sweep_preserves_target_order_and_reset():
