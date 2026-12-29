@@ -165,11 +165,14 @@ def _apply_channel_density_matrix(
     rng: np.random.Generator,
 ) -> np.ndarray:
     """Apply the exact Kraus sum without consuming randomness."""
-    # A qubit channel fits in a 4x4 matrix on the target's ket and bra axes.
+    # Limit the local channel to 16x16 and amortize it across Kraus terms.
     # Its (a,c),(b,d) entry sums K[a,b] * conj(K[c,d]) over Kraus operators.
-    if step.kraus_ops[0].shape == (2, 2):
+    dim = step.kraus_ops[0].shape[0]
+    if dim == 2 or (dim in (3, 4) and len(step.kraus_ops) >= 4):
         operators = np.asarray(step.kraus_ops, dtype=complex)
-        channel = np.einsum("kab,kcd->acbd", operators, operators.conj()).reshape(4, 4)
+        channel = np.einsum("kab,kcd->acbd", operators, operators.conj()).reshape(
+            dim * dim, dim * dim
+        )
         shape = tuple(reversed(dims)) * 2
         axes = tuple(len(dims) - 1 - q for q in step.target_indices)
         bra = tuple(q + len(dims) for q in axes)
