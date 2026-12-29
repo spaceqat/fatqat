@@ -274,13 +274,13 @@ def test_every_builtin_parametric_gate_matches_explicit_loop(
 
 
 def test_counts_match_explicit_loop(monkeypatch):
-    # Fit three rows per chunk. The last row still restarts the same seed.
+    # The last chunk has one row with equal measurement probabilities.
     monkeypatch.setattr(_execution_contract, "_SWEEP_STATE_BYTES", 3 * 2 * 16)
     theta = fq.Parameter("theta")
     program = fq.Program(1, 1)
     program.add(ops.RY(theta), 0)
     program.measure(0, 0)
-    values = np.linspace(0.0, np.pi, 7)
+    values = np.linspace(0.0, 1.5 * np.pi, 7)
     backend = Simulator("SV")
     options = {"shots": 16, "execution_config": {"seed": 5}}
 

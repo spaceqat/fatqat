@@ -75,9 +75,13 @@ def test_exact_scalar_parameter_sweep_matches_explicit_runs():
     assert [result.get_standard_error() for result in swept] == [0.0, 0.0, 0.0]
 
 
-@pytest.mark.parametrize("kernels", ["auto", "threads"])
-def test_qnn_shaped_vector_sweep_preserves_multi_observable_shape(kernels):
-    if kernels == "threads":
+@pytest.mark.parametrize(
+    "config",
+    [None, {"kernel_parallelism": "threads", "max_workers": 2, "fusion": True}],
+    ids=["auto", "threads"],
+)
+def test_qnn_shaped_vector_sweep_preserves_multi_observable_shape(config):
+    if config is not None:
         from fatqat.simulator._engine.engines import numba_engine
 
         if numba_engine._MAX_THREADS < 2:
@@ -98,11 +102,7 @@ def test_qnn_shaped_vector_sweep_preserves_multi_observable_shape(kernels):
         program,
         observables,
         {features: feature_batch, theta: theta_batch},
-        execution_config=(
-            {"kernel_parallelism": "threads", "max_workers": 2, "fusion": True}
-            if kernels == "threads"
-            else None
-        ),
+        execution_config=config,
     ).result()
     explicit = [
         estimator.run(
