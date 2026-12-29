@@ -1,4 +1,4 @@
-"""Combine adjacent numerical payloads before packing a Numba operator plan.
+"""Compose local density-matrix channels and Numba operator payloads.
 
 The shared step planner has already handled gate/channel pairs. Here the
 operator engine sees actual matrix structure and row dimensions, including
@@ -15,8 +15,76 @@ from math import prod
 import numpy as np
 from numba import njit
 
+from ....._backends.steps import ApplyChannelStep, ApplyMatrixStep, ResolvedStep
 from .._gate_matrices import _embed_dense, _local_places
 from ._apply import _DENSE, _DIAGONAL, _PERMUTATION
+from ._matrix_cache import _LocalSuperoperator, _SuperoperatorCache
+
+
+def _channel_blocks(plan: tuple[ResolvedStep, ...]) -> list[list[ResolvedStep]]:
+    """Join local operations only across steps on disjoint wires."""
+    blocks: list[list[ResolvedStep]] = []
+    latest: dict[int, list[ResolvedStep]] = {}
+    for step in plan:
+        if (
+            not isinstance(step, (ApplyMatrixStep, ApplyChannelStep))
+            or step.condition is not None
+            or len(step.target_indices) not in (1, 2)
+        ):
+            latest.clear()
+            blocks.append([step])
+            continue
+        targets = step.target_indices
+        block = latest.get(targets[0])
+        if block is None or any(latest.get(t) is not block for t in targets[1:]):
+            block = []
+            # Pull a pending one-wire prefix into its first two-wire gate.
+            for t in targets:
+                previous = latest.get(t)
+                if previous and all(s.target_indices == (t,) for s in previous):
+                    block.extend(previous)
+                    previous.clear()
+            blocks.append(block)
+        block.append(step)
+        for t in targets:
+            latest[t] = block
+    return blocks
+
+
+def _fuse_density_channels(
+    plan: tuple[ResolvedStep, ...], dims: tuple[int, ...], cache: _SuperoperatorCache
+) -> tuple[ResolvedStep, ...]:
+    """Compose local maps without expanding a Cartesian product of Kraus lists."""
+    # Below eight qubits, constructing wider products can cost more
+    # than the passes they replace.
+    if (
+        len(dims) < 8
+        or any(d != 2 for d in dims)
+        or not any(isinstance(step, ApplyChannelStep) for step in plan)
+    ):
+        return plan
+    result = []
+    n = len(dims)
+    for block in _channel_blocks(plan):
+        if len(block) < 2 or not any(isinstance(s, ApplyChannelStep) for s in block):
+            result.extend(block)
+            continue
+        targets = tuple(sorted({t for s in block for t in s.target_indices}))
+        if len(targets) == 2 and len(block) < 3:
+            result.extend(block)
+            continue
+        # The local basis is ket first, then bra, even for reversed targets.
+        wide = tuple(n + t for t in targets) + targets
+        product = None
+        for step in block:
+            matrix = cache.resolve(step)[0]
+            local = tuple(n + t for t in step.target_indices) + step.target_indices
+            if local != wide:
+                matrix = _embed_dense(matrix, local, wide, dims + dims)
+            product = matrix if product is None else matrix @ product
+        result.append(_LocalSuperoperator(product, targets))
+    return tuple(result)
+
 
 # --- operator fusion policy and state ---
 #

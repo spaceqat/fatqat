@@ -551,9 +551,11 @@ class Simulator:
                   either runtime, and for ``unitary`` and ``superop`` on
                   Numba. NumPy rejects it for ``unitary`` and ``superop``.
                   State evolution may group gates across intervening gates
-                  on disjoint targets. Gates on each subsystem keep their
-                  order. Measurements, resets, noise channels, classical
-                  conditions and custom operation callbacks separate groups.
+                  on disjoint targets. Single-pass Numba density-matrix
+                  runs can also combine gates and noise channels on up to
+                  two qubits. Operations on each subsystem keep their
+                  order. Measurements, resets, classical conditions and
+                  custom operation callbacks separate groups.
                   The engine may skip merging when little work would be
                   saved. Rounding and individual samples can change.
                   It is rejected when the run tracks atom occupancy, so

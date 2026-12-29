@@ -135,6 +135,10 @@ class _MatrixStructureCache:
         return code, layout, columns, values
 
 
+class _LocalSuperoperator(ApplyMatrixStep):
+    """A product acting directly on the vectorized local density matrix."""
+
+
 class _SuperoperatorCache:
     """Prepare gate/channel superoperators independently of workflow packing.
 
@@ -186,7 +190,10 @@ class _SuperoperatorCache:
         cached = self._entries.get(id(step))
         if cached is not None and cached[0] is step:
             return cached[1]
-        if isinstance(step, ApplyMatrixStep):
+        if isinstance(step, _LocalSuperoperator):
+            superop = step.matrix
+            declared_dense = False
+        elif isinstance(step, ApplyMatrixStep):
             m = np.ascontiguousarray(step.matrix, dtype=np.complex128)
             # Interleave the ket and bra indices of these square gates to
             # form kron(M, conj(M)) without the general np.kron setup.
