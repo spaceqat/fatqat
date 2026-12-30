@@ -97,9 +97,9 @@ class _GateBlock:
     ) -> bool:
         """Keep fixed products reusable and respect compiled matrix slots."""
         if compiled:
-            # A fixed singleton can seed a product. Keep longer fixed
-            # products reusable, and never widen a formula's qubit slot.
-            if self.targets != targets or (not self.varying and len(self.indices) > 1):
+            # A dense qubit slot can seed a formula with a fixed product.
+            # Never widen the slot when adding another factor.
+            if self.targets != targets:
                 return False
             fixed = plan[index if self.varying else self.indices[0]]
             return _is_fixed_factor(fixed)

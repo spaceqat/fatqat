@@ -80,6 +80,7 @@ from ._execution_contract import (
     _ResultRequest,
     _SimulationConfig,
     _SimulatorResultConfig,
+    _sweep_chunk_rows,
 )
 from .._backends.view_normalization import ProgramInstruction, _break_grouped_operations
 from .._broadcast import _element_operation
@@ -125,9 +126,6 @@ _METHOD_SPECS: dict[str, _MethodSpec] = {
         numba_engine_name="NumbaSuperopEngine",
     ),
 }
-
-# Base states a sampled expectation sweep keeps alive while its terms sample.
-_SAMPLED_BASE_STATE_BYTES = 256 * 2**20
 
 
 @dataclass(frozen=True, slots=True)
@@ -1207,7 +1205,7 @@ class Simulator:
             for first in states:
                 # batched() reserves the full capacity even for a single row.
                 # Grow with actual entries and release them before refilling.
-                rows = max(1, _SAMPLED_BASE_STATE_BYTES // first.quantum.nbytes)
+                rows = _sweep_chunk_rows(first.quantum.nbytes)
                 chunk = [first, *islice(states, rows - 1)]
                 direct = self._engine.sample_term_statistics(
                     chunk, terms, execution.simulation

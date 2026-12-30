@@ -98,8 +98,9 @@ sampling seed, choose parallelism, enable
 handling for that call.
 The `run()` entry below lists the accepted keys, defaults, and restrictions.
 
-With the automatic settings, the simulator uses at most one kind of parallelism,
-either across shots or within one evolution. See
+With automatic settings, the simulator uses at most one kind of parallelism
+at a time, either across shots, across parameter rows in eligible Numba
+statevector sweeps, or within one evolution. See
 [Performance and scaling](../guide/performance.md#match-parallelism-to-the-work)
 for examples of matching parallelism to a workload.
 
