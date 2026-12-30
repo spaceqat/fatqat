@@ -244,6 +244,44 @@ def test_numpy_qubit_channel_preserves_complex_coherences():
     np.testing.assert_allclose(result, expected)
 
 
+@pytest.mark.parametrize("gate", [ops.Fourier, ops.CX])
+def test_numpy_multi_kraus_channel_in_target_order(gate):
+    class JointNoise(Channel):
+        """A channel with four asymmetric complex Kraus operators."""
+
+    left, middle, right = (fq.QuantumRegister(1, dim=d) for d in (2, 3, 2))
+    program = fq.Program([left, middle, right])
+    # List the occupied subspace in gate order, with spectators fixed at zero.
+    if gate is ops.CX:
+        program.add(ops.H, right[0])
+        program.add(gate, (right[0], left[0]))
+        indices = [0, 6, 1, 7]
+        state = np.array([1, 0, 0, 1]) / np.sqrt(2)
+    else:
+        program.add(gate, middle[0])
+        indices = [0, 2, 4]
+        state = np.ones(3) / np.sqrt(3)
+
+    dim = len(indices)
+    rng = np.random.default_rng(27)
+    shape = (4 * dim, dim)
+    isometry, _ = np.linalg.qr(rng.normal(size=shape) + 1j * rng.normal(size=shape))
+    kraus = tuple(np.split(isometry, 4))
+    channel_map = default_matrix_implementation_map()
+    channel_map.add(JointNoise, lambda channel, *, targets: kraus)
+    noise = NoiseModel()
+    noise.add(JointNoise(), operation=gate)
+    backend = Simulator(
+        "DM", runtime="numpy", noise=noise, implementation_map=channel_map
+    )
+
+    rho = np.outer(state, state)
+    expected = np.zeros((12, 12), dtype=complex)
+    expected[np.ix_(indices, indices)] = sum(k @ rho @ k.conj().T for k in kraus)
+    result = backend.run(program).result().get_density_matrix()
+    np.testing.assert_allclose(result, expected, rtol=0, atol=1e-12)
+
+
 def test_transition_relaxation_distinguishes_sequential_and_shared_jumps():
     qreg = fq.QuantumRegister(1, dim=3)
     program = fq.Program([qreg])

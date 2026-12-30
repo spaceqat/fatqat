@@ -18,6 +18,15 @@ StateDataT = TypeVar("StateDataT")
 _SHOT_PARALLELISM_NAMES = frozenset({"auto", "serial", "threads", "processes"})
 _KERNEL_PARALLELISM_NAMES = frozenset({"auto", "serial", "threads"})
 
+# Use matching chunks for compiled evolution and sampled estimators. Otherwise
+# a consumer can keep an entire earlier chunk alive while the next one fills.
+_SWEEP_STATE_BYTES = 16 * 2**20
+
+
+def _sweep_chunk_rows(row_bytes: int) -> int:
+    """Bound temporary sweep storage, always allowing one complete row."""
+    return max(1, _SWEEP_STATE_BYTES // row_bytes)
+
 
 @dataclass(frozen=True, slots=True)
 class _SimulationConfig:

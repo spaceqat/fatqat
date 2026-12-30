@@ -207,6 +207,22 @@ def beam_splitter_matrix(dim: int, theta: float, phi: float) -> np.ndarray:
     The generator stays anti-Hermitian and commutes with the total photon
     number after truncation, so the result is unitary and number conserving.
     """
+    if dim >= 7 and np.isfinite(theta) and np.isfinite(phi):
+        # Each hop preserves total photon number. The two singleton blocks
+        # (vacuum and both modes at the cutoff) stay at identity.
+        matrix = np.eye(dim * dim, dtype=complex)
+        if theta == 0.0:
+            return matrix
+        phase = np.exp(1j * phi)
+        for total in range(1, 2 * dim - 2):
+            n0 = np.arange(max(0, total - dim + 1), min(total, dim - 1) + 1)
+            n1 = total - n0
+            indices = n0 * dim + n1
+            # In increasing n0 order, a1^dag a0 is the first superdiagonal.
+            hop = np.diag(phase * np.sqrt(n0[1:] * (n1[1:] + 1)), 1)
+            block = scipy.linalg.expm(theta * (hop - hop.conj().T))
+            matrix[np.ix_(indices, indices)] = block
+        return matrix
     annihilation = np.diag(np.sqrt(np.arange(1, dim)), 1).astype(complex)
     identity = np.eye(dim, dtype=complex)
     a0 = np.kron(annihilation, identity)

@@ -34,6 +34,7 @@ from ...._execution_contract import (
 from ...numerics.numba_kernels._apply import (
     _DENSE,
     _PERMUTATION,
+    _apply_resolved_parallel,
     _apply_resolved_range,
     _reorder_permutation,
     _run_walk_order,
@@ -284,6 +285,8 @@ def _compile_dynamic_plan(
     dims: tuple[int, ...],
     build_apply_layout: Callable[[tuple[int, ...]], tuple],
     resolve_structure: Callable[[ApplyMatrixStep], tuple],
+    *,
+    formula_gates: set[int] | None = None,
 ) -> _NumbaTrajectoryExecution:
     """Flatten a plan into typed arrays for `_run_sv_trajectories`.
 
@@ -296,6 +299,11 @@ def _compile_dynamic_plan(
 
     Occupancy tables follow the channel table, so the gate positions used by
     `_patch_gate_matrices` stay valid.
+
+    For single-pass sweeps, ``formula_gates`` identifies the matrix slots
+    filled in private worker storage. Only fixed dense gates need shared
+    matrix data. Trajectories reserve every slot for later host binding,
+    which can change a gate's structure.
 
     Returns a host record of positional plan arrays and the per-shot uniform-draw
     budget: one per measurement, one more per confusion-bearing measured
@@ -316,7 +324,9 @@ def _compile_dynamic_plan(
     cond_value: list[int] = []
     ap_mat_ptr, ap_dim, ap_off_ptr, ap_comp_ptr, ap_comp_len = [], [], [], [], []
     ap_code = []
-    mat_flat, off_flat, comp_stride_flat, comp_dim_flat = [], [], [], []
+    matrices: list[np.ndarray] = []
+    matrix_size = 0
+    off_flat, comp_stride_flat, comp_dim_flat = [], [], []
     col_flat: list[int] = []
     val_flat: list[complex] = []
     gate_rows: list[tuple[np.ndarray, np.ndarray | None]] = []
@@ -363,13 +373,18 @@ def _compile_dynamic_plan(
             step_data.append(len(ap_dim))
             add_condition(step.condition)
             ap_dim.append(offsets.shape[0])
-            ap_mat_ptr.append(len(mat_flat))
-            matrix = np.ascontiguousarray(step.matrix, dtype=np.complex128)
-            mat_flat.extend(matrix.ravel().tolist())
+            ap_mat_ptr.append(matrix_size)
             # Structure resolved once at compile time (declared key or a
             # single content scan) instead of per gate per shot in-kernel.
             # col/val ride the same per-gate pointer as the offsets.
             code, columns, values = resolve_structure(step)
+            if formula_gates is None or (
+                code == _DENSE and step_data[-1] not in formula_gates
+            ):
+                # Avoid a Python complex object per element of a large gate.
+                matrix = np.ascontiguousarray(step.matrix, dtype=np.complex128)
+                matrices.append(matrix.ravel())
+                matrix_size += matrix.size
             ap_code.append(code)
             local_dim = offsets.shape[0]
             gate_offsets, columns, values = _packed_gate_operands(
@@ -453,7 +468,7 @@ def _compile_dynamic_plan(
         i64(ap_comp_ptr),
         i64(ap_comp_len),
         i64(ap_code),
-        np.asarray(mat_flat, dtype=np.complex128),
+        np.concatenate(matrices) if matrices else np.empty(0, dtype=np.complex128),
         i64(off_flat),
         i64(col_flat),
         np.asarray(val_flat, dtype=np.complex128),
@@ -631,8 +646,9 @@ def _apply_matrix_step(
     comp_stride_flat,
     comp_dim_flat,
     size,
+    gate_workers=None,
 ) -> None:  # pragma: no cover - compiled by Numba
-    """Apply compiled gate ``a`` to ``state`` in place (serial coset walk).
+    """Apply compiled gate ``a`` to ``state`` in place.
 
     Structure (``ap_code``/columns/values) was resolved when the plan was
     compiled - by declared kernel key or one content scan - so no per-shot
@@ -640,7 +656,9 @@ def _apply_matrix_step(
     """
     d = ap_dim[a]
     mat_start = ap_mat_ptr[a]
-    matrix = mat_flat[mat_start : mat_start + d * d].reshape(d, d)
+    # A diagonal or permutation reads only columns and row multipliers.
+    side = d if ap_code[a] == _DENSE else 0
+    matrix = mat_flat[mat_start : mat_start + side * side].reshape(side, side)
     off_start = ap_off_ptr[a]
     offsets = off_flat[off_start : off_start + d]
     comp_start = ap_comp_ptr[a]
@@ -648,18 +666,26 @@ def _apply_matrix_step(
     columns = col_flat[off_start : off_start + d]
     values = val_flat[off_start : off_start + d]
     code = ap_code[a]
-    _apply_resolved_range(
-        state,
-        code,
-        matrix,
-        columns,
-        values,
-        offsets,
-        comp_stride_flat[comp_start:comp_end],
-        comp_dim_flat[comp_start:comp_end],
-        0,
-        size // d,
-    )
+    strides = comp_stride_flat[comp_start:comp_end]
+    dims = comp_dim_flat[comp_start:comp_end]
+    cosets = size // d
+    if gate_workers is None or cosets <= 1:
+        _apply_resolved_range(
+            state, code, matrix, columns, values, offsets, strides, dims, 0, cosets
+        )
+    else:
+        _apply_resolved_parallel(
+            state,
+            code,
+            matrix,
+            columns,
+            values,
+            offsets,
+            strides,
+            dims,
+            cosets,
+            min(cosets, gate_workers),
+        )
 
 
 @njit(cache=True)

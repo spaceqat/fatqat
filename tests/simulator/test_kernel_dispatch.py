@@ -314,6 +314,19 @@ def test_superop_csr_keeps_half_full_with_empty_rows(dim):
     assert _superop_csr(view) is None
 
 
+@pytest.mark.parametrize(
+    "layer, workers, qubits",
+    [("omp", 2, 12), ("omp", 8, 13), ("workqueue", 2, 17), ("workqueue", 8, 16)],
+)
+def test_single_state_gate_threading(monkeypatch, layer, workers, qubits):
+    from fatqat.simulator._engine.numerics.numba_kernels import _layouts
+
+    monkeypatch.setattr(_layouts, "threading_layer", lambda: layer)
+    build = _layouts._build_unitary_apply_layout
+    assert build((2,) * (qubits - 1), (0,), max_workers=workers)[-1] == 1
+    assert build((2,) * qubits, (0,), max_workers=workers)[-1] == workers
+
+
 def test_choose_chunk_count_floor_scales_with_thread_count():
     # The parallel floor is per-thread (`_MAX_THREADS * _GRAIN_TO_THREAD`), so a
     # state stays serial just below it and splits across threads at it - the
