@@ -335,16 +335,13 @@ def _is_parity_phase(
 
 
 def density_channel_blocks(
-    plan: tuple[ResolvedStep, ...], dims: tuple[int, ...]
-) -> list[list[ResolvedStep]] | None:
-    """Join local operations only across steps on disjoint wires."""
-    # Below eight qubits, building wider products can outweigh the saved passes.
-    if (
-        len(dims) < 8
-        or any(d != 2 for d in dims)
-        or not any(isinstance(step, ApplyChannelStep) for step in plan)
-    ):
-        return None
+    plan: tuple[ResolvedStep, ...],
+) -> list[list[ResolvedStep]]:
+    """Group a bound qubit plan into one- and two-wire channel products.
+
+    A one-wire prefix can move forward to its first shared gate. A later
+    operation can move back only across steps on disjoint wires.
+    """
     blocks: list[list[ResolvedStep]] = []
     latest: dict[int, list[ResolvedStep]] = {}
     for step in plan:
@@ -360,7 +357,6 @@ def density_channel_blocks(
         block = _last_common_block(latest, targets)
         if block is None:
             block = []
-            # Pull a pending one-wire prefix into its first two-wire gate.
             for t in targets:
                 previous = latest.get(t)
                 if previous and all(s.target_indices == (t,) for s in previous):

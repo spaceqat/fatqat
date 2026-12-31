@@ -739,6 +739,10 @@ class NumbaDMEngine(_NdarrayEngine):
     per plan step, key-aware for gates, content-scanned for channels.
     """
 
+    # On smaller states, preparing wider channel products can outweigh
+    # the passes saved by the Numba density-matrix kernels.
+    _MIN_CHANNEL_BLOCK_QUBITS = 8
+
     _expectation_kernel = staticmethod(expectation_density_matrix)
     _sample_qubit_moments = staticmethod(sample_qubit_moments)
 
@@ -789,6 +793,18 @@ class NumbaDMEngine(_NdarrayEngine):
         self._superoperators = _SuperoperatorCache()
         self._layout_cache = _ApplyLayoutCache(_build_superoperator_apply_layout)
 
+    def _can_fuse_channel_blocks(
+        self, plan: tuple[ResolvedStep, ...], policy: ExecutionPolicy | None
+    ) -> bool:
+        return (
+            policy is not None
+            and policy.fusion
+            and policy.execution_path == "single_pass"
+            and len(self._dims) >= self._MIN_CHANNEL_BLOCK_QUBITS
+            and all(d == 2 for d in self._dims)
+            and any(isinstance(step, ApplyChannelStep) for step in plan)
+        )
+
     def _bind_kernels_to_python_workflow(
         self,
         plan: tuple[ResolvedStep, ...],
@@ -797,15 +813,9 @@ class NumbaDMEngine(_NdarrayEngine):
         policy: ExecutionPolicy | None = None,
     ) -> _PythonExecution:
         operator = self._state_field == "superop"
-        if (
-            not operator
-            and policy is not None
-            and policy.fusion
-            and policy.execution_path == "single_pass"
-        ):
-            blocks = fusion.density_channel_blocks(plan, self._dims)
-            if blocks is not None:
-                plan = _fuse_density_channels(blocks, self._dims, self._superoperators)
+        if not operator and self._can_fuse_channel_blocks(plan, policy):
+            blocks = fusion.density_channel_blocks(plan)
+            plan = _fuse_density_channels(blocks, self._dims, self._superoperators)
         targets = {
             tuple(step.target_indices)
             for step in plan

@@ -230,7 +230,7 @@ def test_density_channels_share_a_pass_across_disjoint_gates():
     noise = BARRIERS["channel"]
     gate = _gate((1, 0))
     plan = (noise, gate, _gate((2,)), noise, BARRIERS["reset"], noise)
-    blocks = fusion.density_channel_blocks(plan, (2,) * 8)
+    blocks = fusion.density_channel_blocks(plan)
     assert any(_same_steps(block, (noise, gate, noise)) for block in blocks)
 
 
