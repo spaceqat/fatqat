@@ -103,6 +103,26 @@ class _GateBlock:
     dense: bool
     varying: bool
 
+    def merged_targets(
+        self,
+        gate: frozenset[int],
+        dims: Sequence[int],
+        max_dim: int,
+        cost: dict[int, float] | None,
+    ) -> frozenset[int] | None:
+        """Return the target union only if it fits and saves a pass."""
+        merged = self.targets | gate
+        width = _local_dim(merged, dims)
+        if width > max_dim:
+            return None
+        if cost is None:
+            return merged
+        left = width if merged == self.targets else _local_dim(self.targets, dims)
+        right = width if merged == gate else _local_dim(gate, dims)
+        if width not in cost or left not in cost or right not in cost:
+            return None
+        return merged if cost[width] < cost[left] + cost[right] else None
+
     def can_mix_fixed_and_varying(
         self,
         index: int,
@@ -227,15 +247,13 @@ def schedule(
                 index, targets, plan, merge_formulas
             ):
                 continue
-            merged = block.targets | targets
-            if not _worth_merging(
-                block.targets,
+            merged = block.merged_targets(
                 targets,
-                merged,
                 system_dims,
                 formula_max_dim if formula else limits.max_dim,
                 cost if block.dense or dense else None,
-            ):
+            )
+            if merged is None:
                 continue
             block.indices.append(index)
             block.targets = merged
@@ -427,26 +445,6 @@ def _structure(step: ApplyMatrixStep | ApplyParametricMatrixStep) -> int:
 def _local_dim(targets: Iterable[int], system_dims: Sequence[int]) -> int:
     """Local Hilbert dimension spanned by ``targets``."""
     return prod(system_dims[target] for target in targets)
-
-
-def _worth_merging(
-    block: frozenset[int],
-    gate: frozenset[int],
-    merged: frozenset[int],
-    dims: Sequence[int],
-    max_dim: int,
-    cost: dict[int, float] | None,
-) -> bool:
-    """Enforce the width cap and any estimate for the cost of a dense pass."""
-    width = _local_dim(merged, dims)
-    if width > max_dim:
-        return False
-    if cost is None:
-        return True
-    left, right = _local_dim(block, dims), _local_dim(gate, dims)
-    if width not in cost or left not in cost or right not in cost:
-        return False
-    return cost[width] < cost[left] + cost[right]
 
 
 def fuse_block(
