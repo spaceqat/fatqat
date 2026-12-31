@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from math import prod
-from typing import TypeGuard, cast
+from typing import TypeGuard, TypeVar, cast
 
 from ...._backends.steps import (
     ApplyChannelStep,
@@ -22,6 +22,21 @@ from ...._backends.steps import (
 )
 from ..._execution_contract import _GateFusionLimits, _KernelCapabilities
 from ..numerics._gate_matrices import _DENSE, _DIAGONAL, _KERNEL_SPECS, _embed_dense
+
+_Block = TypeVar("_Block")
+
+
+def _last_common_block(
+    latest: dict[int, _Block], targets: tuple[int, ...]
+) -> _Block | None:
+    """A step may move back only if one block last touched all its wires."""
+    if not targets:
+        return None
+    block = latest.get(targets[0])
+    for target in targets[1:]:
+        if latest.get(target) is not block:
+            return None
+    return block
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,13 +207,9 @@ def schedule(
         dense = formula or not limits.structure_aware or _structure(step) == _DENSE
         # At most one earlier block can own every target. If it cannot
         # absorb this gate, the ordinary adjacent merge is still available.
-        previous = latest.get(step.target_indices[0]) if targets else None
+        previous = _last_common_block(latest, step.target_indices)
         candidates = (trailing,)
-        if (
-            previous is not None
-            and previous is not trailing
-            and all(latest.get(t) is previous for t in step.target_indices[1:])
-        ):
+        if previous is not None and previous is not trailing:
             candidates = (previous, trailing)
 
         for block in candidates:
@@ -346,8 +357,8 @@ def density_channel_blocks(
             blocks.append([step])
             continue
         targets = step.target_indices
-        block = latest.get(targets[0])
-        if block is None or any(latest.get(t) is not block for t in targets[1:]):
+        block = _last_common_block(latest, targets)
+        if block is None:
             block = []
             # Pull a pending one-wire prefix into its first two-wire gate.
             for t in targets:
