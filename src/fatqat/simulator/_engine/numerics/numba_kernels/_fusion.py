@@ -1,4 +1,4 @@
-"""Combine adjacent numerical payloads before packing a Numba operator plan.
+"""Compose local density-matrix channels and Numba operator payloads.
 
 The shared step planner has already handled gate/channel pairs. Here the
 operator engine sees actual matrix structure and row dimensions, including
@@ -15,8 +15,37 @@ from math import prod
 import numpy as np
 from numba import njit
 
+from ....._backends.steps import ResolvedStep
 from .._gate_matrices import _embed_dense, _local_places
 from ._apply import _DENSE, _DIAGONAL, _PERMUTATION
+from ._matrix_cache import _LocalSuperoperator, _SuperoperatorCache
+
+
+def _fuse_density_channels(
+    blocks: Sequence[Sequence[ResolvedStep]],
+    dims: tuple[int, ...],
+    cache: _SuperoperatorCache,
+) -> tuple[ResolvedStep, ...]:
+    """Compose local maps without expanding a Cartesian product of Kraus lists."""
+    n = len(dims)
+    result = []
+    for block in blocks:
+        if len(block) == 1:
+            result.extend(block)
+            continue
+        targets = tuple(sorted({t for s in block for t in s.target_indices}))
+        # The local basis is ket first, then bra, even for reversed targets.
+        wide = tuple(n + t for t in targets) + targets
+        product = None
+        for step in block:
+            matrix = cache.resolve(step)[0]
+            local = tuple(n + t for t in step.target_indices) + step.target_indices
+            if local != wide:
+                matrix = _embed_dense(matrix, local, wide, dims + dims)
+            product = matrix if product is None else matrix @ product
+        result.append(_LocalSuperoperator(product, targets))
+    return tuple(result)
+
 
 # --- operator fusion policy and state ---
 #

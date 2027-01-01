@@ -225,6 +225,51 @@ def test_barrier_closes_block_and_keeps_identity(barrier):
     assert len(fused) == 3 and all(out is step for out, step in zip(fused, plan))
 
 
+def test_density_channels_share_a_pass_across_disjoint_gates():
+    # Equal outputs alone would not catch a disabled optimization.
+    noise = BARRIERS["channel"]
+    gate = _gate((1, 0))
+    plan = (noise, gate, _gate((2,)), noise, BARRIERS["reset"], noise)
+    blocks = fusion.density_channel_blocks(plan, (2,) * 8)
+    assert any(_same_steps(block, (noise, gate, noise)) for block in blocks)
+
+
+def test_noisy_density_sweep_preserves_target_order_and_reset():
+    theta = fq.Parameter("theta")
+    program = fq.Program(8)
+    program.add(ops.RY(theta), 0)
+    program.add(ops.H, 4)
+    program.add(ops.CX, (0, 7))
+    program.add(ops.RZ(0.4), 7)
+    program.add(ops.CX, (7, 0))
+    program.add(ops.Reset, 7)
+    program.add(ops.CX, (4, 7))
+    program.add(ops.RY(theta), 7)
+    noise = NoiseModel()
+    noise.add(fq.noise.AmplitudeDamping(p=0.17), operation=ops.RY)
+    noise.add(Depolarizing(p=0.04), operation=ops.CX)
+    backend = Simulator("DM", runtime="numba", noise=noise)
+    weights = np.arange(1, 2**8 + 1)
+
+    def sweep(fused):
+        return backend.run_sweep(
+            program,
+            {theta: [0.3, -1.2]},
+            shots=0,
+            initial_state=np.diag(weights / weights.sum()),
+            execution_config={"fusion": fused},
+            result_config=STATE_ONLY,
+        ).result()
+
+    for actual, expected in zip(sweep(True), sweep(False), strict=True):
+        np.testing.assert_allclose(
+            actual.get_density_matrix(),
+            expected.get_density_matrix(),
+            atol=1e-12,
+            rtol=0,
+        )
+
+
 def test_fuse_gate_channels_merges_an_adjacent_same_target_pair():
     m = np.array([[0, 1], [1, 0]], dtype=complex)  # X
     k0 = np.sqrt(0.9) * np.eye(2, dtype=complex)

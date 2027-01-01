@@ -131,6 +131,7 @@ from .._numba_scope import _kernel_thread_workers, _thread_scope
 from ..binding import _parameter_batch_size
 from ..numerics.numba_kernels._fusion import (
     _MIN_SIZE_TO_FUSE,
+    _fuse_density_channels,
     _fuse_operator_payloads,
 )
 from ..numerics.numba_kernels._measurement import (
@@ -796,6 +797,15 @@ class NumbaDMEngine(_NdarrayEngine):
         policy: ExecutionPolicy | None = None,
     ) -> _PythonExecution:
         operator = self._state_field == "superop"
+        if (
+            not operator
+            and policy is not None
+            and policy.fusion
+            and policy.execution_path == "single_pass"
+        ):
+            blocks = fusion.density_channel_blocks(plan, self._dims)
+            if blocks is not None:
+                plan = _fuse_density_channels(blocks, self._dims, self._superoperators)
         targets = {
             tuple(step.target_indices)
             for step in plan

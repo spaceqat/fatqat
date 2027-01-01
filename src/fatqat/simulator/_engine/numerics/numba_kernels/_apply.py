@@ -702,10 +702,33 @@ def _apply_sparse_range(
     local_dim = offsets.shape[0]
     counter = np.empty(comp_strides.shape[0], dtype=np.int64)
     base = _spread_base(start, comp_strides, comp_dims, counter)
-    updated = np.empty(local_dim, dtype=np.complex128)
+    # Qubit relaxation transfers population from |1> to |0> and scales
+    # both coherences. Match the exact CSR pattern, including row breaks.
+    if (
+        local_dim == 4
+        and indices.size == 5
+        and indptr[1] == 2
+        and indptr[2] == 3
+        and indptr[3] == 4
+        and indices[0] == 0
+        and indices[1] == 3
+        and indices[2] == 1
+        and indices[3] == 2
+        and indices[4] == 3
+    ):
+        a, b, c, d = offsets[0], offsets[1], offsets[2], offsets[3]
+        for _ in range(start, end):
+            excited = state[base + d]
+            state[base + a] = data[0] * state[base + a] + data[1] * excited
+            state[base + b] *= data[2]
+            state[base + c] *= data[3]
+            state[base + d] = data[4] * excited
+            base = _advance_base(base, comp_strides, comp_dims, counter)
+        return
     # Pauli noise after a permutation can leave two entries per row.
     # Resolve both offsets once per range and skip the input gather.
     if indices.size == 2 * local_dim and _has_two_entries_per_row(indptr):
+        updated = np.empty(local_dim, dtype=np.complex128)
         sources = offsets[indices]
         for _ in range(start, end):
             for r in range(local_dim):
@@ -725,9 +748,7 @@ def _apply_sparse_range(
             acc = 0.0 + 0.0j
             for k in range(indptr[r], indptr[r + 1]):
                 acc += data[k] * gathered[indices[k]]
-            updated[r] = acc
-        for r in range(local_dim):
-            state[base + offsets[r]] = updated[r]
+            state[base + offsets[r]] = acc
         base = _advance_base(base, comp_strides, comp_dims, counter)
 
 

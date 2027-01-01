@@ -160,10 +160,15 @@ def _build_superoperator_apply_layout(
     super_targets = tuple(shift + n + t for t in targets) + tuple(
         shift + t for t in targets
     )
+    # Eight-qubit density matrices already amortize a threaded gate.
+    # Keep the historical crossover for column-batched operators.
+    minimum = _MIN_SIZE_TO_THREAD_DM
+    if not batch_columns and all(d == 2 for d in dims):
+        minimum = min(minimum, max(1 << 16, max_workers * (1 << 13)))
     return _build_apply_layout(
         row_dims,
         super_targets,
-        _MIN_SIZE_TO_THREAD_DM,
+        minimum,
         max_workers=max_workers,
         force_parallel=force_parallel,
     )
