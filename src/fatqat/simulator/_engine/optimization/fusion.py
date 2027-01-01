@@ -24,6 +24,20 @@ from ..._execution_contract import _GateFusionLimits, _KernelCapabilities
 from ..numerics._gate_matrices import _DENSE, _DIAGONAL, _KERNEL_SPECS, _embed_dense
 
 _Block = TypeVar("_Block")
+_Step = TypeVar(
+    "_Step", bound=ApplyMatrixStep | ApplyParametricMatrixStep | ApplyChannelStep
+)
+
+# Each pass admits different operations, but a classical guard always
+# prevents regrouping, even on otherwise disjoint wires.
+_GATES = (ApplyMatrixStep, ApplyParametricMatrixStep)
+_BOUND_MAPS = (ApplyMatrixStep, ApplyChannelStep)
+
+
+def _can_group(
+    step: ResolvedStep, kinds: type[_Step] | tuple[type[_Step], ...]
+) -> TypeGuard[_Step]:
+    return isinstance(step, kinds) and step.condition is None
 
 
 def _last_common_block(
@@ -215,7 +229,7 @@ def schedule(
         formula = merge_formulas and (
             varying or (not merge_gates and _is_fixed_factor(step))
         )
-        if pair or not (merge_gates or formula) or not _is_gate(step):
+        if pair or not (merge_gates or formula) or not _can_group(step, _GATES):
             latest.clear()
             trailing = None
             blocks.append([index, index + 1] if pair else [index])
@@ -292,15 +306,6 @@ def fuse_blocks(
     return tuple(fuse_block(plan, block, system_dims) for block in blocks)
 
 
-def _is_gate(
-    step: ResolvedStep,
-) -> TypeGuard[ApplyMatrixStep | ApplyParametricMatrixStep]:
-    """Whether ``step`` is an unconditional matrix step that fusion may merge."""
-    return isinstance(step, (ApplyMatrixStep, ApplyParametricMatrixStep)) and (
-        step.condition is None
-    )
-
-
 def _parity_phases(plan: Sequence[ResolvedStep]) -> dict[int, list[int] | None]:
     """Find CX–phase–CX triples, including across gates on disjoint wires.
 
@@ -312,7 +317,7 @@ def _parity_phases(plan: Sequence[ResolvedStep]) -> dict[int, list[int] | None]:
     last: dict[int, int] = {}
     previous: dict[int, int | None] = {}
     for index, step in enumerate(plan):
-        if not _is_gate(step):
+        if not _can_group(step, _GATES):
             last.clear()
             previous.clear()
             continue
@@ -363,10 +368,9 @@ def density_channel_blocks(
     blocks: list[list[ResolvedStep]] = []
     latest: dict[int, list[ResolvedStep]] = {}
     for step in plan:
-        if (
-            not isinstance(step, (ApplyMatrixStep, ApplyChannelStep))
-            or step.condition is not None
-            or len(step.target_indices) not in (1, 2)
+        if not _can_group(step, _BOUND_MAPS) or len(step.target_indices) not in (
+            1,
+            2,
         ):
             latest.clear()
             blocks.append([step])
@@ -407,9 +411,8 @@ def _is_channel_pair(
 ) -> bool:
     """Only unconditional pairs in the same local basis can share Kraus operators."""
     if not (
-        isinstance(channel, ApplyChannelStep)
-        and channel.condition is None
-        and _is_gate(step)
+        _can_group(channel, ApplyChannelStep)
+        and _can_group(step, _GATES)
         and step.target_indices == channel.target_indices
     ):
         return False

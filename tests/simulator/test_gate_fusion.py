@@ -225,11 +225,12 @@ def test_barrier_closes_block_and_keeps_identity(barrier):
     assert len(fused) == 3 and all(out is step for out, step in zip(fused, plan))
 
 
-def test_density_channels_share_a_pass_across_disjoint_gates():
+@pytest.mark.parametrize("barrier", [BARRIERS["reset"], BARRIERS["conditioned matrix"]])
+def test_density_channels_share_a_pass_across_disjoint_gates(barrier):
     # Equal outputs alone would not catch a disabled optimization.
     noise = BARRIERS["channel"]
     gate = _gate((1, 0))
-    plan = (noise, gate, _gate((2,)), noise, BARRIERS["reset"], noise)
+    plan = (noise, gate, _gate((2,)), noise, barrier, noise)
     blocks = fusion.density_channel_blocks(plan)
     assert any(_same_steps(block, (noise, gate, noise)) for block in blocks)
 
