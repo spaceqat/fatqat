@@ -130,7 +130,6 @@ from .._execution_policy import (
 from .._numba_scope import _kernel_thread_workers, _thread_scope
 from ..binding import _parameter_batch_size
 from ..numerics.numba_kernels._fusion import (
-    _MIN_SIZE_TO_FUSE,
     _fuse_density_channels,
     _fuse_operator_payloads,
 )
@@ -880,6 +879,9 @@ class _NumbaOperatorRunMixin:
     `_operator_payloads`.
     """
 
+    # Below this many operator entries, preparation outweighs the saved passes.
+    _MIN_FUSION_ENTRIES = 1 << 18
+
     def _select_policy(
         self,
         plan: Sequence[ResolvedStep],
@@ -931,7 +933,7 @@ class _NumbaOperatorRunMixin:
         row_dims = self._operator_row_dims()
         n_columns = prod(row_dims) if row_dims else 1
         flat_size = n_columns * n_columns
-        if policy.fusion and flat_size >= _MIN_SIZE_TO_FUSE:
+        if policy.fusion and flat_size >= self._MIN_FUSION_ENTRIES:
             payloads = _fuse_operator_payloads(payloads, row_dims)
         if not payloads:
             return _NumbaOperatorExecution(None, 0, n_columns, 1)

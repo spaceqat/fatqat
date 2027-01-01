@@ -461,8 +461,7 @@ def _fusion_programs():
 def _force_fusion(monkeypatch):
     """Fuse regardless of operator size, which every fast test program is below."""
     nb = _numba_engines()
-    monkeypatch.setattr(nb, "_MIN_SIZE_TO_FUSE", 0)
-    return nb
+    monkeypatch.setattr(nb._NumbaOperatorRunMixin, "_MIN_FUSION_ENTRIES", 0)
 
 
 @pytest.mark.parametrize("method", ["unitary", "superop"])
@@ -579,9 +578,9 @@ def test_small_operators_skip_fusion_entirely():
     for target in range(3):
         program.add(ops.RZ(0.2 * target + 0.1), target)
     plan, _ = backend._lower_program(program)
-    backend.run(program).result()
+    backend.run(program, execution_config={"fusion": True}).result()
     engine = backend._engine
-    assert engine.state.size < nb._MIN_SIZE_TO_FUSE
+    assert engine.state.size < engine._MIN_FUSION_ENTRIES
     # Fusion would have collapsed this run, so the gate is what leaves it alone.
     payloads = engine._operator_payloads(plan)
     assert len(nb._fuse_operator_payloads(payloads, engine._operator_row_dims())) == 1
