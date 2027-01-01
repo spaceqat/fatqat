@@ -8,7 +8,7 @@ The compiled operator kernels can further combine their numerical payloads.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from math import prod
 from typing import TypeGuard, TypeVar, cast
@@ -355,6 +355,28 @@ def _is_parity_phase(
         and phase.target_indices == targets[1:]
         and _structure(phase) == _DIAGONAL
     )
+
+
+def foldable_phase_target(
+    phase: ResolvedStep,
+    previous: ResolvedStep,
+    structure: Callable[[ApplyMatrixStep], int],
+) -> int | None:
+    """Find the wire whose phase can scale the preceding product's rows.
+
+    The product may be a permutation even when its factors were dense.
+    Ask the runtime for its resolved structure only after checking the wires.
+    """
+    if (
+        _can_group(phase, ApplyMatrixStep)
+        and phase.matrix.shape[0] == 2
+        and _KERNEL_SPECS.get(phase.kernel_key) == _DIAGONAL
+        and _can_group(previous, ApplyMatrixStep)
+        and phase.target_indices[0] in previous.target_indices
+        and structure(previous) != _DENSE
+    ):
+        return phase.target_indices[0]
+    return None
 
 
 def density_channel_blocks(

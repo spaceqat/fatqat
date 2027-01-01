@@ -35,7 +35,7 @@ from ...numerics.numba_kernels._expectation import (
     _parallel_qubit_expectations,
 )
 from ...numerics.numba_kernels._parametric import _FORMULAS, _fill_parametric_matrix
-from ...optimization.fusion import fuse_block
+from ...optimization import fusion
 from ..python_workflow import _PythonExecution
 from .trajectories import (
     _NumbaTrajectoryExecution,
@@ -129,29 +129,6 @@ def _formula_inputs(
     return column, constant
 
 
-def _phase_stride(
-    step: ApplyMatrixStep,
-    previous: ResolvedStep,
-    dims: tuple[int, ...],
-    resolve_structure: Callable[[ApplyMatrixStep], tuple],
-) -> int:
-    """Return the qubit stride if the phase can scale the previous gate's rows.
-
-    A diagonal gate after a phased permutation changes only the multiplier
-    of each output. Its physical offset identifies the qubit even when the
-    permutation kernel has reordered the local basis.
-    """
-    if (
-        step.matrix.shape[0] != 2
-        or _KERNEL_SPECS[step.kernel_key] != _DIAGONAL
-        or not isinstance(previous, ApplyMatrixStep)
-        or step.target_indices[0] not in previous.target_indices
-        or resolve_structure(previous)[0] == _DENSE
-    ):
-        return 0
-    return prod(dims[: step.target_indices[0]])
-
-
 def _pack_sv_batch(
     plan: Sequence[ResolvedStep],
     template: Sequence[ResolvedStep],
@@ -175,6 +152,9 @@ def _pack_sv_batch(
     packed: list[ResolvedStep] = []
     gate = 0
 
+    def structure(step: ApplyMatrixStep) -> int:
+        return resolve_structure(step)[0]
+
     def add_fixed_factor(matrix: np.ndarray) -> None:
         fixed.append(matrix)
         rows.append((gate, -len(fixed), (-1,) * 3, (0.0,) * 3, (0, 1), 0))
@@ -190,7 +170,10 @@ def _pack_sv_batch(
             and len(group) == 1
             and isinstance(plan[first], ApplyParametricMatrixStep)
         ):
-            stride = _phase_stride(packed_step, packed[-1], dims, resolve_structure)
+            target = fusion.foldable_phase_target(packed_step, packed[-1], structure)
+            if target is not None:
+                # Physical strides survive reordering of the local basis.
+                stride = prod(dims[:target])
         if len(group) > 1 and isinstance(plan[first], ApplyMatrixStep):
             if isinstance(plan[group[1]], ApplyMatrixStep):
                 # Multiply the fixed prefix once, even when a formula follows.
@@ -200,7 +183,7 @@ def _pack_sv_batch(
                     plan[group[end]], ApplyMatrixStep
                 ):
                     end += 1
-                product = fuse_block(plan, group[:end], dims)
+                product = fusion.fuse_block(plan, group[:end], dims)
                 if end == len(group):
                     packed.append(product)
                     gate += 1
