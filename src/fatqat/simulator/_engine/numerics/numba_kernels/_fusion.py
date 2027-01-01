@@ -60,9 +60,6 @@ def _fuse_density_channels(
 
 # Local dimension at which dense compute overtakes memory, setting `_pass_cost`.
 _DENSE_COST_KNEE = 6.0
-# Operator size below which fusion's plan-preparation cost outweighs the passes
-# it saves.
-_MIN_SIZE_TO_FUSE = 1 << 18
 # Widest merged operator, per structure. Monomials are capped by the bookkeeping
 # each merge rebuilds; dense is a backstop the cost model stops well short of.
 _MAX_FUSED_MONOMIAL_DIM = 1 << 12

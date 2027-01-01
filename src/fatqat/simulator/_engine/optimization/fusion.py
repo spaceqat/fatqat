@@ -8,10 +8,10 @@ The compiled operator kernels can further combine their numerical payloads.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from math import prod
-from typing import TypeGuard, cast
+from typing import TypeGuard, TypeVar, cast
 
 from ...._backends.steps import (
     ApplyChannelStep,
@@ -22,6 +22,37 @@ from ...._backends.steps import (
 )
 from ..._execution_contract import _GateFusionLimits, _KernelCapabilities
 from ..numerics._gate_matrices import _DENSE, _DIAGONAL, _KERNEL_SPECS, _embed_dense
+
+_Block = TypeVar("_Block")
+_Step = TypeVar(
+    "_Step", bound=ApplyMatrixStep | ApplyParametricMatrixStep | ApplyChannelStep
+)
+
+# Each pass admits different operations, but a classical guard always
+# prevents regrouping, even on otherwise disjoint wires.
+_GATES = (ApplyMatrixStep, ApplyParametricMatrixStep)
+_BOUND_MAPS = (ApplyMatrixStep, ApplyChannelStep)
+
+
+def _can_group(
+    step: ResolvedStep, kinds: type[_Step] | tuple[type[_Step], ...]
+) -> TypeGuard[_Step]:
+    return isinstance(step, kinds) and step.condition is None
+
+
+def _last_common_block(
+    latest: dict[int, _Block], targets: tuple[int, ...]
+) -> _Block | None:
+    """A step may move back only if one block last touched all its wires."""
+    if not targets:
+        return None
+    block = latest.get(targets[0])
+    if block is None or len(targets) == 1:
+        return block
+    for target in targets[1:]:
+        if latest.get(target) is not block:
+            return None
+    return block
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +118,26 @@ class _GateBlock:
     targets: frozenset[int]
     dense: bool
     varying: bool
+
+    def merged_targets(
+        self,
+        gate: frozenset[int],
+        dims: Sequence[int],
+        max_dim: int,
+        cost: dict[int, float] | None,
+    ) -> frozenset[int] | None:
+        """Return the target union only if it fits and saves a pass."""
+        merged = self.targets | gate
+        width = _local_dim(merged, dims)
+        if width > max_dim:
+            return None
+        if cost is None:
+            return merged
+        left = width if merged == self.targets else _local_dim(self.targets, dims)
+        right = width if merged == gate else _local_dim(gate, dims)
+        if width not in cost or left not in cost or right not in cost:
+            return None
+        return merged if cost[width] < cost[left] + cost[right] else None
 
     def can_mix_fixed_and_varying(
         self,
@@ -180,7 +231,7 @@ def schedule(
         formula = merge_formulas and (
             varying or (not merge_gates and _is_fixed_factor(step))
         )
-        if pair or not (merge_gates or formula) or not _is_gate(step):
+        if pair or not (merge_gates or formula) or not _can_group(step, _GATES):
             latest.clear()
             trailing = None
             blocks.append([index, index + 1] if pair else [index])
@@ -192,13 +243,9 @@ def schedule(
         dense = formula or not limits.structure_aware or _structure(step) == _DENSE
         # At most one earlier block can own every target. If it cannot
         # absorb this gate, the ordinary adjacent merge is still available.
-        previous = latest.get(step.target_indices[0]) if targets else None
+        previous = _last_common_block(latest, step.target_indices)
         candidates = (trailing,)
-        if (
-            previous is not None
-            and previous is not trailing
-            and all(latest.get(t) is previous for t in step.target_indices[1:])
-        ):
+        if previous is not None and previous is not trailing:
             candidates = (previous, trailing)
 
         for block in candidates:
@@ -216,15 +263,13 @@ def schedule(
                 index, targets, plan, merge_formulas
             ):
                 continue
-            merged = block.targets | targets
-            if not _worth_merging(
-                block.targets,
+            merged = block.merged_targets(
                 targets,
-                merged,
                 system_dims,
                 formula_max_dim if formula else limits.max_dim,
                 cost if block.dense or dense else None,
-            ):
+            )
+            if merged is None:
                 continue
             block.indices.append(index)
             block.targets = merged
@@ -263,15 +308,6 @@ def fuse_blocks(
     return tuple(fuse_block(plan, block, system_dims) for block in blocks)
 
 
-def _is_gate(
-    step: ResolvedStep,
-) -> TypeGuard[ApplyMatrixStep | ApplyParametricMatrixStep]:
-    """Whether ``step`` is an unconditional matrix step that fusion may merge."""
-    return isinstance(step, (ApplyMatrixStep, ApplyParametricMatrixStep)) and (
-        step.condition is None
-    )
-
-
 def _parity_phases(plan: Sequence[ResolvedStep]) -> dict[int, list[int] | None]:
     """Find CX–phase–CX triples, including across gates on disjoint wires.
 
@@ -283,7 +319,7 @@ def _parity_phases(plan: Sequence[ResolvedStep]) -> dict[int, list[int] | None]:
     last: dict[int, int] = {}
     previous: dict[int, int | None] = {}
     for index, step in enumerate(plan):
-        if not _is_gate(step):
+        if not _can_group(step, _GATES):
             last.clear()
             previous.clear()
             continue
@@ -323,33 +359,47 @@ def _is_parity_phase(
     )
 
 
-def density_channel_blocks(
-    plan: tuple[ResolvedStep, ...], dims: tuple[int, ...]
-) -> list[list[ResolvedStep]] | None:
-    """Join local operations only across steps on disjoint wires."""
-    # Below eight qubits, building wider products can outweigh the saved passes.
+def foldable_phase_target(
+    phase: ResolvedStep,
+    previous: ResolvedStep,
+    structure: Callable[[ApplyMatrixStep], int],
+) -> int | None:
+    """Find the wire whose phase can scale the preceding product's rows.
+
+    The product may be a permutation even when its factors were dense.
+    Ask the runtime for its resolved structure only after checking the wires.
+    """
     if (
-        len(dims) < 8
-        or any(d != 2 for d in dims)
-        or not any(isinstance(step, ApplyChannelStep) for step in plan)
+        _can_group(phase, ApplyMatrixStep)
+        and phase.matrix.shape[0] == 2
+        and _KERNEL_SPECS.get(phase.kernel_key) == _DIAGONAL
+        and _can_group(previous, ApplyMatrixStep)
+        and phase.target_indices[0] in previous.target_indices
+        and structure(previous) != _DENSE
     ):
-        return None
+        return phase.target_indices[0]
+    return None
+
+
+def density_channel_blocks(
+    plan: tuple[ResolvedStep, ...],
+) -> list[list[ResolvedStep]]:
+    """Group a bound qubit plan into one- and two-wire channel products.
+
+    A one-wire prefix can move forward to its first shared gate. A later
+    operation can move back only across steps on disjoint wires.
+    """
     blocks: list[list[ResolvedStep]] = []
     latest: dict[int, list[ResolvedStep]] = {}
     for step in plan:
-        if (
-            not isinstance(step, (ApplyMatrixStep, ApplyChannelStep))
-            or step.condition is not None
-            or len(step.target_indices) not in (1, 2)
-        ):
+        if not _can_group(step, _BOUND_MAPS) or not 1 <= len(step.target_indices) <= 2:
             latest.clear()
             blocks.append([step])
             continue
         targets = step.target_indices
-        block = latest.get(targets[0])
-        if block is None or any(latest.get(t) is not block for t in targets[1:]):
+        block = _last_common_block(latest, targets)
+        if block is None:
             block = []
-            # Pull a pending one-wire prefix into its first two-wire gate.
             for t in targets:
                 previous = latest.get(t)
                 if previous and all(s.target_indices == (t,) for s in previous):
@@ -382,9 +432,8 @@ def _is_channel_pair(
 ) -> bool:
     """Only unconditional pairs in the same local basis can share Kraus operators."""
     if not (
-        isinstance(channel, ApplyChannelStep)
-        and channel.condition is None
-        and _is_gate(step)
+        _can_group(channel, ApplyChannelStep)
+        and _can_group(step, _GATES)
         and step.target_indices == channel.target_indices
     ):
         return False
@@ -420,26 +469,6 @@ def _structure(step: ApplyMatrixStep | ApplyParametricMatrixStep) -> int:
 def _local_dim(targets: Iterable[int], system_dims: Sequence[int]) -> int:
     """Local Hilbert dimension spanned by ``targets``."""
     return prod(system_dims[target] for target in targets)
-
-
-def _worth_merging(
-    block: frozenset[int],
-    gate: frozenset[int],
-    merged: frozenset[int],
-    dims: Sequence[int],
-    max_dim: int,
-    cost: dict[int, float] | None,
-) -> bool:
-    """Enforce the width cap and any estimate for the cost of a dense pass."""
-    width = _local_dim(merged, dims)
-    if width > max_dim:
-        return False
-    if cost is None:
-        return True
-    left, right = _local_dim(block, dims), _local_dim(gate, dims)
-    if width not in cost or left not in cost or right not in cost:
-        return False
-    return cost[width] < cost[left] + cost[right]
 
 
 def fuse_block(
