@@ -47,6 +47,8 @@ def _last_common_block(
     if not targets:
         return None
     block = latest.get(targets[0])
+    if block is None or len(targets) == 1:
+        return block
     for target in targets[1:]:
         if latest.get(target) is not block:
             return None
@@ -390,10 +392,7 @@ def density_channel_blocks(
     blocks: list[list[ResolvedStep]] = []
     latest: dict[int, list[ResolvedStep]] = {}
     for step in plan:
-        if not _can_group(step, _BOUND_MAPS) or len(step.target_indices) not in (
-            1,
-            2,
-        ):
+        if not _can_group(step, _BOUND_MAPS) or not 1 <= len(step.target_indices) <= 2:
             latest.clear()
             blocks.append([step])
             continue
