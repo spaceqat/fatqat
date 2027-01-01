@@ -570,21 +570,17 @@ def test_gate_fusion_stops_widening_a_dense_run():
         assert len(payload[5]) <= 4, "dense blocks stayed within the cost model"
 
 
-def test_small_operators_skip_fusion_entirely():
-    """Below the size gate the plan reaches the kernel exactly as lowered."""
+def test_small_operators_skip_fusion_entirely(monkeypatch):
+    """Small operators skip fusion even when the caller enables it."""
     nb = _numba_engines()
+
+    def unexpected_fusion(*_args):
+        pytest.fail("Small operator reached the fusion pass")
+
+    monkeypatch.setattr(nb, "_fuse_operator_payloads", unexpected_fusion)
+    program = _fusion_programs()["phases"]
     backend = Simulator("unitary", runtime="numba")
-    program = Program(3)
-    for target in range(3):
-        program.add(ops.RZ(0.2 * target + 0.1), target)
-    plan, _ = backend._lower_program(program)
     backend.run(program, execution_config={"fusion": True}).result()
-    engine = backend._engine
-    assert engine.state.size < engine._MIN_FUSION_ENTRIES
-    # Fusion would have collapsed this run, so the gate is what leaves it alone.
-    payloads = engine._operator_payloads(plan)
-    assert len(nb._fuse_operator_payloads(payloads, engine._operator_row_dims())) == 1
-    assert len(payloads) == 3
 
 
 def test_gate_fusion_leaves_a_sparse_step_alone():
