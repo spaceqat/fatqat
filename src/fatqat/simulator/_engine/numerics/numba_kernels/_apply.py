@@ -200,8 +200,10 @@ def _apply_permutation_range(
 #   with 32 KiB of scratch, such as a three-qubit gate on 14 qubits split over
 #   eight threads, were slower than the coset walk in benchmarks.
 _MIN_RUN_LENGTH = 8
+_MIN_QUBIT_TILE_STRIDE = 32
 _MAX_RUN_DENSE_DIM = 6
 _RUN_TILE = 256
+_PRODUCT_TILE = 32  # 8 KiB of gathered amplitudes for a 16-row map
 _RUN_ORDER_MIN_SIZE = 1 << 16
 _RUN_SCRATCH = 8192
 _RUN_SMALL_SCRATCH = 256
@@ -524,7 +526,73 @@ def _apply_swap_range(
         base = _advance_base(base, strides, dims, counter)
 
 
+@njit(cache=True)
+def _apply_qubit_pairs(
+    state, matrix, stride, start, end
+) -> None:  # pragma: no cover - compiled by Numba
+    """Insert the target bit directly when a short run cannot amortize a tile."""
+    a, b, c, d = matrix[0, 0], matrix[0, 1], matrix[1, 0], matrix[1, 1]
+    for i in range(start, end):
+        # Duplicate the high part of i, opening a zero at the target bit.
+        left = i + (i & -stride)
+        right = left + stride
+        x, y = state[left], state[right]
+        state[left] = 0j + a * x + b * y
+        state[right] = 0j + c * x + d * y
+
+
+@njit(cache=True)
+def _apply_product_tiles(
+    state, matrix, columns, values, indptr, offsets, strides, dims, start, end
+) -> None:  # pragma: no cover - compiled by Numba
+    """Apply a dense or CSR product to a tile of independent cosets.
+
+    Gather each input row contiguously, even for scattered targets. The inner
+    loop can then vectorize across cosets without changing the order of any
+    dot product. All inputs are private before the first output overwrites one.
+    """
+    d = offsets.size
+    gathered = np.empty((d, _PRODUCT_TILE), dtype=np.complex128)
+    out = np.empty(_PRODUCT_TILE, dtype=np.complex128)
+    bases = np.empty(_PRODUCT_TILE, dtype=np.int64)
+    counter = np.empty(strides.size, dtype=np.int64)
+    base = _spread_base(start, strides, dims, counter)
+    for first in range(start, end, _PRODUCT_TILE):
+        width = min(_PRODUCT_TILE, end - first)
+        for j in range(width):
+            bases[j] = base
+            for k in range(d):
+                gathered[k, j] = state[base + offsets[k]]
+            base = _advance_base(base, strides, dims, counter)
+        for r in range(d):
+            left = 0 if indptr is None else indptr[r]
+            right = d if indptr is None else indptr[r + 1]
+            for j in range(width):
+                out[j] = 0j
+            for k in range(left, right):
+                source = k if indptr is None else columns[k]
+                factor = matrix[r, k] if indptr is None else values[k]
+                row = gathered[source]
+                for j in range(width):
+                    out[j] += factor * row[j]
+            for j in range(width):
+                state[bases[j] + offsets[r]] = out[j]
+
+
 # --- coset-range dispatch ---
+
+
+@njit(cache=True, inline="always")
+def _use_product_tiles(code, local_dim, count, indptr) -> bool:
+    # Two-qubit density maps amortize a gather across 16 output rows.
+    if local_dim != 16 or count < _PRODUCT_TILE:
+        return False
+    if code == _DENSE:
+        return True
+    # Keep the direct two-term walk when every row qualifies.
+    return (
+        code == _SPARSE and indptr is not None and not _has_two_entries_per_row(indptr)
+    )
 
 
 @njit(cache=True, inline="always")
@@ -551,6 +619,11 @@ def _apply_resolved_range(
     small dense gates use `_apply_contiguous_range` for long enough runs.
     Eight-row dense matrices have their own walk with the same tile rules.
     """
+    if code == _DENSE and offsets.size == 2:
+        stride = offsets[1]
+        if stride < _MIN_QUBIT_TILE_STRIDE and stride & (stride - 1) == 0:
+            _apply_qubit_pairs(state, matrix, stride, start, end)
+            return
     # Controlled phases leave the leading basis states unchanged. Keep
     # the full coset layout and visit just the suffix in both walks.
     if code == _DIAGONAL and values[0] == 1:
@@ -591,7 +664,20 @@ def _apply_resolved_range(
                 end,
             )
             return
-    if code == _SPARSE and indptr is not None:
+    if _use_product_tiles(code, offsets.size, end - start, indptr):
+        _apply_product_tiles(
+            state,
+            matrix,
+            columns,
+            values,
+            indptr,
+            offsets,
+            comp_strides,
+            comp_dims,
+            start,
+            end,
+        )
+    elif code == _SPARSE and indptr is not None:
         _apply_sparse_range(
             state, indptr, columns, values, offsets, comp_strides, comp_dims, start, end
         )

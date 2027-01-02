@@ -314,6 +314,28 @@ def test_superop_csr_keeps_half_full_with_empty_rows(dim):
     assert _superop_csr(view) is None
 
 
+def test_dense_and_sparse_products_preserve_scattered_inputs():
+    from fatqat.simulator._engine.numerics.numba_kernels._apply import _apply_matrix
+    from fatqat.simulator._engine.numerics.numba_kernels._layouts import (
+        _build_apply_layout,
+    )
+
+    # The 65 independent inputs include a partial tile. Empty output rows
+    # overwrite amplitudes that later rows still need to read.
+    layout = _build_apply_layout((5, 16, 13), (1,), max_workers=1)
+    state = np.arange(65 * 16, dtype=complex).reshape(13, 16, 5)
+    matrix = np.arange(256, dtype=complex).reshape(16, 16) * 1j
+    matrix[::2] = 0
+    expected = np.einsum("ij,ajb->aib", matrix, state)
+    csr = _superop_csr(matrix)
+    assert csr is not None
+    for sparse in (None, csr):
+        actual = _apply_matrix(
+            state.copy(), matrix, layout, _DENSE, csr[1], csr[2], sparse=sparse
+        )
+        np.testing.assert_array_equal(actual, expected)
+
+
 @pytest.mark.parametrize(
     "layer, workers, qubits",
     [("omp", 2, 12), ("omp", 8, 13), ("workqueue", 2, 17), ("workqueue", 8, 16)],
@@ -384,7 +406,8 @@ def _phases(rng, size):
 @pytest.mark.parametrize(
     ("dims", "targets", "kind"),
     [
-        ((2,) * 8, (3,), "dense"),  # shortest qubit run that takes the run walk
+        ((2,) * 8, (3,), "dense"),  # direct qubit pairs inside a split run
+        ((2,) * 8, (5,), "dense"),  # shortest qubit run that takes the run walk
         ((2,) * 8, (6, 4), "dense"),  # unordered targets, inner target between
         ((2,) * 10, (8, 3, 6), "dense"),  # eight-term dot across a split run
         ((2,) * 8, (3, 6), "diagonal"),  # bit-reversed offsets
