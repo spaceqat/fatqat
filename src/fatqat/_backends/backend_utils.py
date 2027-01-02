@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Container
+from collections.abc import Callable, Container, Sequence
 from dataclasses import dataclass, fields
-from typing import Any
+from typing import Any, TypeVar
 
 from .._index_allocation import _ClassicalAllocation, _EngineAllocation
 from ..errors import BackendValidationError
+from ..execution import ExecutableProgram
+from ..job import Job
 from ..noise import NoiseModel
 from ..operations.measurement import Measurement
-from ..program import _AppliedOperation
+from ..program import Program, _AppliedOperation
 from ..registers import RegisterRef
 from ..resource_layout import ResourceLayout
+from ..result import Result
 from .steps import ResetStep
+
+_ProgramT = TypeVar("_ProgramT", bound=Program | ExecutableProgram)
+_PreparedRun = Callable[[], Job[list[Result]]]
 
 
 def _canonicalize_method(
@@ -139,6 +145,46 @@ def _resolve_execution_config(
         stacklevel=3,
     )
     return simulation_config
+
+
+def _run_programs(
+    program: _ProgramT | Sequence[_ProgramT],
+    execution_config: dict[str, Any] | None,
+    prepare: Callable[[_ProgramT, dict[str, Any] | None], _PreparedRun],
+) -> Job[Result] | Job[list[Result]]:
+    """Prepare each program, then run in order and stop on the first failure.
+
+    As in the simulator and estimator sweep paths, a bound program produces
+    exactly one entry. The input form determines whether to return a list.
+    """
+    batch = isinstance(program, Sequence) and not isinstance(
+        program, (str, bytes, Program, ExecutableProgram)
+    )
+    programs = program if batch else (program,)
+    if not programs:
+        raise ValueError("run requires at least one program")
+
+    runs = []
+    for index, item in enumerate(programs):
+        options = execution_config
+        if index and isinstance(options, dict):
+            # Leave invalid seeds (including bool) to the backend's validator.
+            seed = options.get("seed")
+            if type(seed) is int:
+                options = {**options, "seed": seed + index}
+        runs.append(prepare(item, options))
+
+    results = []
+    for run in runs:
+        job = run()
+        if job.status != "DONE":
+            return job
+        (result,) = job.result()
+        results.append(result)
+    if batch:
+        return Job(status="DONE", result=results)
+    (result,) = results
+    return Job(status="DONE", result=result)
 
 
 def _resolve_result_flags(

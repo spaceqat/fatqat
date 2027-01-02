@@ -6,7 +6,8 @@ import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Any, final
+from functools import partial
+from typing import Any, final, overload
 
 import numpy as np
 
@@ -33,6 +34,7 @@ from ..._backends.backend_utils import (
     _normalize_config,
     _resolve_execution_config,
     _resolve_result_flags,
+    _run_programs,
     _validate_result_shots,
 )
 from ..._backends.view_normalization import (
@@ -291,7 +293,7 @@ class _PulseBackend(ABC):
                     )
         return plan
 
-    @final
+    @overload
     def run(
         self,
         program: Program,
@@ -301,16 +303,42 @@ class _PulseBackend(ABC):
         execution_config: dict[str, Any] | None = None,
         result_config: dict[str, Any] | None = None,
         simulation_config: dict[str, Any] | None = None,
-    ) -> Job[Result]:
-        """Run a program on this pulse emulator.
+    ) -> Job[Result]: ...
 
-        State runs start in the emulator family's fixed product ground state.
+    @overload
+    def run(
+        self,
+        program: Sequence[Program],
+        *,
+        shots: int = 1024,
+        resource_layout: ResourceLayout | None = None,
+        execution_config: dict[str, Any] | None = None,
+        result_config: dict[str, Any] | None = None,
+        simulation_config: dict[str, Any] | None = None,
+    ) -> Job[list[Result]]: ...
+
+    @final
+    def run(
+        self,
+        program: Program | Sequence[Program],
+        *,
+        shots: int = 1024,
+        resource_layout: ResourceLayout | None = None,
+        execution_config: dict[str, Any] | None = None,
+        result_config: dict[str, Any] | None = None,
+        simulation_config: dict[str, Any] | None = None,
+    ) -> Job[Result] | Job[list[Result]]:
+        """Run one program or a sequence of programs on this pulse emulator.
+
+        Programs are prepared together and run independently with the same
+        options. Each state run starts in the emulator's fixed product ground
+        state.
 
         The ``"unitary"`` method requires a program without measurement, reset,
         classical conditions, or potentially active Lindblad noise.
 
         Args:
-            program: Program to execute.
+            program: A fully bound program or a nonempty sequence of them.
             shots: Number of repetitions used when counts are requested.
                 Counts require a positive built-in ``int``. A stochastic
                 final state requires ``shots == 1``.
@@ -321,7 +349,8 @@ class _PulseBackend(ABC):
 
                 - ``"seed"`` (``int | None``, default ``None``): Seed
                   stochastic sampling. Use a non-negative integer; ``None``
-                  uses fresh entropy, and booleans are rejected.
+                  uses fresh entropy, and booleans are rejected. Program
+                  ``i`` in a sequence uses ``seed + i``, starting at zero.
                 - ``"schedule_mode"`` (``str: "ASAP" or "ALAP"``, default
                   ``"ASAP"``): Choose whether operations are placed as early
                   or as late as possible while preserving dependencies and
@@ -354,11 +383,13 @@ class _PulseBackend(ABC):
                 to be removed before fatqat 0.1.0.
 
         Returns:
-            A terminal ``Job``. Validation errors are raised by ``run()``.
-            Execution errors produce a failed job whose ``result()`` raises
-            ``BackendExecutionError``.
+            A completed ``Job`` with one ``Result`` for a single program or a
+                list in program order for a sequence. Execution errors produce a
+                failed job whose ``result()`` raises ``BackendExecutionError``
+                without returning partial results.
 
         Raises:
+            ValueError: If the program sequence is empty.
             BackendValidationError: If the program, noise, or configuration
                 is unsupported, or if requested results are incompatible with
                 ``shots`` and measurement.
@@ -373,29 +404,41 @@ class _PulseBackend(ABC):
         execution_config = _resolve_execution_config(
             execution_config, simulation_config
         )
-        simulation = _normalize_config(
-            execution_config,
-            self._execution_config_cls,
-            "execution_config",
-            backend_name=self._backend_name(),
-        )
         result = _normalize_config(
             result_config,
             _ResultConfig,
             "result_config",
             backend_name=self._backend_name(),
         )
-        _raise_for_unbound_parameters(program._instructions)
-        prepared = self._prepare_program(program, resource_layout)
-        request = self._validate(
-            result,
-            shots,
-            prepared.facts,
-        )
+
+        def prepare(item: Program, options: dict[str, Any] | None):
+            simulation = _normalize_config(
+                options,
+                self._execution_config_cls,
+                "execution_config",
+                backend_name=self._backend_name(),
+            )
+            if not isinstance(item, Program):
+                raise BackendValidationError("program must be a Program")
+            _raise_for_unbound_parameters(item._instructions)
+            prepared = self._prepare_program(item, resource_layout)
+            request = self._validate(result, shots, prepared.facts)
+            return partial(self._execute_job, prepared, request, simulation, shots)
+
+        return _run_programs(program, execution_config, prepare)
+
+    def _execute_job(
+        self,
+        prepared: _PreparedPulseProgram,
+        request: _PulseResultRequest,
+        simulation: _EmulatorConfig,
+        shots: int,
+    ) -> Job[list[Result]]:
+        """Execute a prepared pulse program with the backend's error policy."""
         try:
             return Job(
                 status="DONE",
-                result=self._execute(prepared, request, simulation, shots),
+                result=[self._execute(prepared, request, simulation, shots)],
             )
         except Exception as exc:  # execution failures belong on the eager Job
             # The public message stays stable and free of solver internals,

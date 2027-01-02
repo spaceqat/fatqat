@@ -7,12 +7,13 @@ resource mapping, and execution policy stay with the backend that owns them.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Mapping, Sequence
+from functools import partial
+from typing import Any, overload
 
 import numpy as np
 
-from .._backends.backend_utils import _resolve_execution_config
+from .._backends.backend_utils import _resolve_execution_config, _run_programs
 from .._parameter_binding import (
     _normalize_parameter_batch,
     _raise_for_unbound_parameters,
@@ -24,6 +25,7 @@ from ..operations import Measurement
 from ..parameters import Parameter, ParameterVector
 from ..program import Program
 from ..result import Result
+from ._planning import _validate_observable_targets
 
 
 class Estimator:
@@ -59,6 +61,7 @@ class Estimator:
         _validate_backend(backend)
         self._backend = backend
 
+    @overload
     def run(
         self,
         program: Program,
@@ -68,15 +71,39 @@ class Estimator:
         initial_state: Any = None,
         execution_config: dict[str, Any] | None = None,
         simulation_config: dict[str, Any] | None = None,
-    ) -> Job[Result]:
-        """Evaluate one or more observables on a program.
+    ) -> Job[Result]: ...
+
+    @overload
+    def run(
+        self,
+        program: Sequence[Program],
+        observables: Observable | list[Observable] | tuple[Observable, ...],
+        *,
+        shots: int = 0,
+        initial_state: Any = None,
+        execution_config: dict[str, Any] | None = None,
+        simulation_config: dict[str, Any] | None = None,
+    ) -> Job[list[Result]]: ...
+
+    def run(
+        self,
+        program: Program | Sequence[Program],
+        observables: Observable | list[Observable] | tuple[Observable, ...],
+        *,
+        shots: int = 0,
+        initial_state: Any = None,
+        execution_config: dict[str, Any] | None = None,
+        simulation_config: dict[str, Any] | None = None,
+    ) -> Job[Result] | Job[list[Result]]:
+        """Evaluate the same observables on one or more independent programs.
 
         Program, observable, shot, and backend capability validation errors
         raise before a job is returned. Execution errors follow the backend's
-        error-handling policy.
+        error-handling policy. A failure never exposes partial results.
 
         Args:
-            program: Fully bound, measurement-free program.
+            program: A fully bound, measurement-free program or a nonempty
+                sequence of such programs.
             observables: One ``Observable`` or a non-empty list or tuple of
                 them. Every local operator must name a program subsystem: Pauli
                 operators need a qubit, and a projector level must be below its
@@ -92,21 +119,24 @@ class Estimator:
                 :meth:`fatqat.simulator.Simulator.run` for the accepted forms.
             execution_config: Options accepted by the backend's ``run()``
                 method, or ``None`` for defaults. In particular, set ``"seed"``
-                to reproduce sampled results.
+                to reproduce sampled results. Program ``i`` in a sequence uses
+                ``seed + i``, starting at zero.
             simulation_config: Deprecated alias for ``execution_config``,
                 to be removed before fatqat 0.1.0.
 
         Returns:
-            A completed ``Job``. A successful job contains a ``Result``; a
-            single observable produces scalar values, while a list or tuple
-            produces one-dimensional NumPy arrays in input order. Read them
-            with ``get_expectation()`` and ``get_standard_error()``. Exact runs
-            report zero standard error. The result contains no final state.
-            Result metadata includes ``backend_name``, ``method``,
-            ``runtime``, and ``shots``. Pulse results also include
-            ``runtime_details["solver"]`` when a solver was used.
+            A completed ``Job`` with a ``Result`` for one program or a list in
+                program order for a sequence. In each result, a single observable
+                produces scalar values. A list or tuple produces one-dimensional
+                NumPy arrays in observable order. Read them with
+                ``get_expectation()`` and ``get_standard_error()``. Exact runs
+                report zero standard error. The result contains no final state.
+                Result metadata includes ``backend_name``, ``method``,
+                ``runtime``, and ``shots``. Pulse results also include
+                ``runtime_details["solver"]`` when a solver was used.
 
         Raises:
+            ValueError: If the program sequence is empty.
             TypeError: If ``observables`` is not an ``Observable`` or a
                 supported collection containing only ``Observable`` values,
                 if ``execution_config`` is neither a dictionary nor ``None``,
@@ -124,20 +154,25 @@ class Estimator:
         observable_list, is_sequence = _normalize_observables(observables)
         _validate_shots(shots)
         _validate_execution_config(execution_config)
-        _validate_program(program)
-        _raise_for_unbound_parameters(program._instructions)
-        job = self._evaluate(
-            program,
-            observable_list,
-            is_sequence,
-            shots=shots,
-            initial_state=initial_state,
-            execution_config=execution_config,
-        )
-        if job.status != "DONE":
-            return job
-        (result,) = job.result()
-        return Job(status="DONE", result=result)
+
+        def prepare(item: Program, options: dict[str, Any] | None):
+            _validate_program(item)
+            _raise_for_unbound_parameters(item._instructions)
+            if isinstance(program, Sequence):
+                # Check the shared observables against every program before
+                # the first backend call. The backend resolves any mode cutoffs.
+                _validate_observable_targets(observable_list, item)
+            return partial(
+                self._evaluate,
+                item,
+                observable_list,
+                is_sequence,
+                shots=shots,
+                initial_state=initial_state,
+                execution_config=options,
+            )
+
+        return _run_programs(program, execution_config, prepare)
 
     def run_sweep(
         self,

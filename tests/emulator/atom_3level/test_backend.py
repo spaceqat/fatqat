@@ -138,7 +138,9 @@ def test_atom_3level_execution_methods_keep_the_shared_forwarding_contract():
     assert run["execution_config"].default is None
     assert run["result_config"].default is None
     assert run["simulation_config"].default is None
-    assert get_type_hints(Atom3LevelEmulator.run)["return"] == Job[fq.Result]
+    assert get_type_hints(Atom3LevelEmulator.run)["return"] == (
+        Job[fq.Result] | Job[list[fq.Result]]
+    )
     assert not hasattr(Atom3LevelEmulator, "propagator")
     assert not hasattr(Atom3LevelEmulator, "apply_final_frame")
 

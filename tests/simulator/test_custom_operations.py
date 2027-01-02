@@ -135,6 +135,34 @@ class PrepareImplementation(CustomOperationImplementation):
         return replace(state, quantum=quantum)
 
 
+def test_run_program_batch_validates_before_execution_and_keeps_failures():
+    error = RuntimeError("failed operation")
+
+    class Fail(CustomOperationImplementation):
+        @staticmethod
+        def execute(operation, state, context):
+            raise error
+
+    backend = simulator_for(Prepare, Fail())
+    failing = fq.Program(1, 1)
+    failing.add(Prepare(), 0)
+    failing.measure(0, 0)
+    unbound = fq.Program(1)
+    unbound.add(ops.RX(fq.Parameter("angle")), 0)
+
+    with pytest.raises(BackendValidationError, match="unbound"):
+        backend.run([failing, unbound], shots=1)
+
+    programs = [fq.Program(1), failing]
+    with pytest.raises(RuntimeError, match="failed operation"):
+        backend.run(programs, shots=1)
+    job = backend.run(programs, shots=1, execution_config={"error_handling": "capture"})
+    assert job.status == "ERROR"
+    with pytest.raises(RuntimeError) as caught:
+        job.result()
+    assert caught.value is error
+
+
 class FillImplementation(CustomOperationImplementation):
     @staticmethod
     def execute(operation, state, context):

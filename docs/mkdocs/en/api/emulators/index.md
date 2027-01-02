@@ -21,9 +21,10 @@ complete example.
 
 ## Choose a result { #choose-a-result }
 
-Both emulators take a `Program` and return a completed job from `run()`. The
-`method` selects the form of the state or operator you can read from
-`job.result()`.
+Pass a `Program` or a [sequence of programs](../job.md#run-several-programs)
+to `run()`. Each program must fit the configured device and starts in its
+ground state for state evolution. The `method` selects the form of the state
+or operator available in each result.
 
 | Method | Use it for | Result accessor |
 | --- | --- | --- |

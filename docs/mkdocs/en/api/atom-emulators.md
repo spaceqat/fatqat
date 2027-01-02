@@ -104,6 +104,7 @@ the returned state or operator.
 
 ::: fatqat.emulator.Atom2LevelEmulator
     options:
+      overloads_only: true
       members:
         - "method"
         - "model"
