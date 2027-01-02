@@ -65,14 +65,15 @@ def test_agreement_does_not_degrade_with_state_size(num_qubits):
     worst = 0.0
     for _ in range(12):
         qubits = tuple(int(q) for q in rng.choice(num_qubits, 2, replace=False))
-        masks = _masks("XZ", qubits, num_qubits)
-        worst = max(
-            worst,
-            abs(
-                nbk.qubit_statevector_term(state, *masks)
-                - npk.qubit_statevector_term(state, index, *masks)
-            ),
-        )
+        for letters in ("XZ", "ZZ"):
+            masks = _masks(letters, qubits, num_qubits)
+            worst = max(
+                worst,
+                abs(
+                    nbk.qubit_statevector_term(state, *masks)
+                    - npk.qubit_statevector_term(state, index, *masks)
+                ),
+            )
 
     assert worst < 1e-14
 
