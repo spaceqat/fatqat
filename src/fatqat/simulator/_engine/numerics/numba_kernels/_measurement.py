@@ -8,8 +8,7 @@ from math import sqrt
 import numpy as np
 from numba import njit
 
-from ._apply import _spread_base
-from ._layouts import _build_apply_layout, _build_measurement_layout
+from ._layouts import _build_apply_layout, _build_measurement_layout, _spread_base
 
 # --- shared sampling ---
 
@@ -54,18 +53,23 @@ def _inverse_cdf_pick(
 
 
 @njit(cache=True)
-def _cdf_inplace(
+def _accumulate_cdf(
     weights: np.ndarray, total: float
-) -> np.ndarray:  # pragma: no cover - compiled by Numba
-    """Turn a fresh weights buffer into a reusable cumulative distribution.
-
-    Preserve both divisions for seeded sampling. Normalize each probability
-    before accumulating, then normalize the CDF by its final value.
-    """
+) -> float:  # pragma: no cover - compiled by Numba
+    """Normalize before summing and return the final CDF normalization."""
     running = 0.0
     for i in range(weights.size):
         running += weights[i] / total
         weights[i] = running
+    return running
+
+
+@njit(cache=True)
+def _cdf_inplace(
+    weights: np.ndarray, total: float
+) -> np.ndarray:  # pragma: no cover - compiled by Numba
+    """Apply both divisions once for a reusable sampling distribution."""
+    running = _accumulate_cdf(weights, total)
     for i in range(weights.size):
         weights[i] /= running
     return weights
@@ -73,18 +77,14 @@ def _cdf_inplace(
 
 @njit(cache=True)
 def _searchsorted_right(
-    cdf: np.ndarray, u: float
+    cdf: np.ndarray, u: float, total: float = 1.0
 ) -> int:  # pragma: no cover - compiled by Numba
-    """Index of the first ``cdf`` entry strictly greater than ``u``.
-
-    Equivalent to ``cdf.searchsorted(u, side="right")`` for a non-decreasing
-    ``cdf`` - the inverse-CDF step of categorical sampling.
-    """
+    """Index of the first normalized CDF entry strictly greater than ``u``."""
     lo = 0
     hi = cdf.shape[0]
     while lo < hi:
         mid = (lo + hi) // 2
-        if cdf[mid] <= u:
+        if cdf[mid] / total <= u:
             lo = mid + 1
         else:
             hi = mid
@@ -126,6 +126,64 @@ def _sv_cdf(
     return _cdf_inplace(probabilities, total)
 
 
+# A full CDF saves a second read of the amplitudes. Beyond 1 MiB per shot
+# concurrent readers benefit from storing only the ends of small blocks.
+_DIRECT_CDF_LIMIT = 1 << 17
+_CDF_BLOCK = 512
+
+
+@njit(cache=True, inline="always")
+def _sum_sv_weights(
+    state, running, divisor, weights=None
+) -> float:  # pragma: no cover - compiled by Numba
+    """Continue the flat sum, optionally retaining each weight."""
+    previous = 0j
+    weight = 0.0
+    for i in range(state.size):
+        value = state[i]
+        if value != previous:
+            previous = value
+            magnitude = abs(value)
+            weight = magnitude * magnitude / divisor
+        if weights is not None:
+            weights[i] = weight
+        running += weight
+    return running
+
+
+@njit(cache=True)
+def _draw_sv_index(
+    state: np.ndarray, u: float
+) -> int:  # pragma: no cover - compiled by Numba
+    """Sample once, preserving both normalization steps at CDF boundaries."""
+    if state.size <= _DIRECT_CDF_LIMIT:
+        cdf = np.empty(state.size, dtype=np.float64)
+        total = _sum_sv_weights(state, 0.0, 1.0, cdf)
+        scale = _accumulate_cdf(cdf, total)
+        return _searchsorted_right(cdf, u, scale)
+
+    # Carry the running sum across blocks without regrouping additions.
+    total = _sum_sv_weights(state, 0.0, 1.0)
+    blocks = (state.size + _CDF_BLOCK - 1) // _CDF_BLOCK
+    cdf = np.empty(blocks, dtype=np.float64)
+    scale = 0.0
+    for i in range(blocks):
+        start = i * _CDF_BLOCK
+        scale = _sum_sv_weights(state[start : start + _CDF_BLOCK], scale, total)
+        cdf[i] = scale
+
+    # Replay only the selected block from the preceding exact partial sum.
+    block = _searchsorted_right(cdf, u, scale)
+    running = cdf[block - 1] if block else 0.0
+    start = block * _CDF_BLOCK
+    for i in range(start, min(start + _CDF_BLOCK, state.size)):
+        magnitude = abs(state[i])
+        running += magnitude * magnitude / total
+        if running / scale > u:
+            return i
+    return state.size - 1
+
+
 def _consume_sv_cdf(state: np.ndarray) -> np.ndarray:
     """Reuse a disposable ket for its terminal sampling distribution."""
     # The forward pass reads complex element i before writing real element i,
@@ -139,66 +197,95 @@ def _project_statevector_strided(
     measured_strides: np.ndarray,
     measured_dims: np.ndarray,
     index: int,
-) -> np.ndarray:  # pragma: no cover - compiled by Numba
-    """Project onto the measured digits of ``index`` and renormalize.
+    reset: bool,
+    start: int,
+    stop: int,
+) -> tuple[int, int]:  # pragma: no cover - compiled by Numba
+    """Project an owned ket in place, optionally shifting the branch to zero."""
+    digits = np.empty(measured_strides.size, dtype=np.int64)
+    binary = True
+    extent = 0
+    offset = 0
+    for j in range(measured_strides.size):
+        stride, dim = measured_strides[j], measured_dims[j]
+        digits[j] = (index // stride) % dim
+        offset += digits[j] * stride
+        extent += (dim - 1) * stride
+        if dim != 2 or stride & (stride - 1):
+            binary = False
 
-    Keeps every basis state whose measured subsystem digits match those of the
-    sampled ``index``, zeros the rest, then divides by the surviving norm -
-    exactly ``np.linalg.norm``-normalized projective collapse.
-    """
-    size = state.shape[0]
-    m = measured_strides.shape[0]
-    index_digits = np.empty(m, dtype=np.int64)
-    for j in range(m):
-        index_digits[j] = (index // measured_strides[j]) % measured_dims[j]
+    # Only unmeasured digits can vary. The selected branch ranges from
+    # offset to offset plus the largest possible unmeasured contribution.
+    lo, hi = max(start, offset), min(stop, state.size - extent + offset)
+    if lo > start:
+        state[start:lo] = 0.0
+    if hi < stop:
+        state[hi:stop] = 0.0
 
-    out = np.zeros(size, dtype=np.complex128)
+    # All survivors have the same measured digits. Subtracting their common
+    # offset moves each to an already visited position, preserving flat order.
+    shift = offset if reset else 0
     norm_sq = 0.0
-    for flat in range(size):
-        keep = True
-        for j in range(m):
-            if (flat // measured_strides[j]) % measured_dims[j] != index_digits[j]:
-                keep = False
-                break
+    for flat in range(lo, hi):
+        if binary:
+            # For qubits the maximum contribution is also the digit mask.
+            keep = (flat & extent) == offset
+        else:
+            keep = True
+            for j in range(measured_strides.size):
+                stride, dim = measured_strides[j], measured_dims[j]
+                if (flat // stride) % dim != digits[j]:
+                    keep = False
+                    break
         if keep:
             amplitude = state[flat]
-            out[flat] = amplitude
             norm_sq += amplitude.real * amplitude.real + amplitude.imag * amplitude.imag
-    if norm_sq > 0.0:
-        norm = sqrt(norm_sq)
-        for flat in range(size):
-            out[flat] = out[flat] / norm
-    return out
+            if shift:
+                state[flat - shift] = amplitude
+                state[flat] = 0.0
+        else:
+            state[flat] = 0.0
+    norm = sqrt(norm_sq)
+    if norm > 0.0 and norm != 1.0:
+        for flat in range(lo - shift, hi - shift):
+            if state[flat] != 0.0:
+                state[flat] = state[flat] / norm
+    return lo - shift, hi - shift
 
 
-@njit(cache=True, inline="always")
-def _sv_reset_kernel(
+@njit(cache=True)
+def _collapse_statevector(
     state: np.ndarray,
-    reset_strides: np.ndarray,
-    reset_dims: np.ndarray,
+    strides: np.ndarray,
+    dims: np.ndarray,
     u: float,
-) -> np.ndarray:  # pragma: no cover - compiled by Numba
-    """Sample one branch, project, then shift the reset subsystems to zero.
+    reset: bool,
+    bounds: tuple[int, int] | None = None,
+) -> tuple[int, tuple[int, int]]:  # pragma: no cover - compiled by Numba
+    """Return the measured digits as a flat index and the new nonzero bounds."""
+    # Previous measurements often leave exactly zero prefixes or suffixes.
+    # Dropping them changes neither cumulative sums nor flat sampling order.
+    start, stop = (0, state.size) if bounds is None else bounds
+    while start + 1 < stop and state[start] == 0.0:
+        start += 1
+    while start + 1 < stop and state[stop - 1] == 0.0:
+        stop -= 1
 
-    The caller supplies one uniform draw. Direct digit shifts avoid constructing
-    local shift matrices or routing reset through generic gate application.
-    """
-    index = _searchsorted_right(_sv_cdf(state), u)
-    state = _project_statevector_strided(state, reset_strides, reset_dims, index)
-    for j in range(reset_strides.shape[0]):
-        sub_stride = reset_strides[j]
-        sub_dim = reset_dims[j]
-        outcome = (index // sub_stride) % sub_dim
-        if outcome != 0:
-            # Projection leaves only this digit populated. Move it to zero in
-            # the owned projected buffer instead of rotating a full new state.
-            shift = outcome * sub_stride
-            for base in range(0, state.shape[0], sub_stride * sub_dim):
-                for offset in range(sub_stride):
-                    source = base + shift + offset
-                    state[base + offset] = state[source]
-                    state[source] = 0.0
-    return state
+    # If no measured digit can change inside the span, all populated basis
+    # states give the same outcome. The caller still consumes the draw.
+    fixed = True
+    for stride in strides:
+        if start // stride != (stop - 1) // stride:
+            fixed = False
+            break
+    index = start
+    # A fixed digit still needs nonzero probability mass. Preserve the
+    # sampler's handling of an empty or underflowed distribution.
+    if not fixed or abs(state[start]) ** 2 == 0.0:
+        index += _draw_sv_index(state[start:stop], u)
+    return index, _project_statevector_strided(
+        state, strides, dims, index, reset, start, stop
+    )
 
 
 # --- density matrix ---
@@ -301,12 +388,19 @@ def _dm_reset_kernel(
 
 
 def _project_statevector(
-    state: np.ndarray, index: int, indices: Sequence[int], dims: Sequence[int]
+    state: np.ndarray,
+    index: int,
+    indices: Sequence[int],
+    dims: Sequence[int],
+    *,
+    reset: bool = False,
 ) -> np.ndarray:
     strides, measured_dims = _build_measurement_layout(dims, indices)
-    return _project_statevector_strided(
-        np.ascontiguousarray(state), strides, measured_dims, index
+    out = np.array(state, dtype=np.complex128, order="C", copy=True)
+    _project_statevector_strided(
+        out, strides, measured_dims, index, reset=reset, start=0, stop=out.size
     )
+    return out
 
 
 def _project_density_matrix(
@@ -335,10 +429,11 @@ def _reset_statevector(
 ) -> np.ndarray:
     """Reset one sampled branch using the fused Numba projection/shift kernel."""
     assert len(indices) >= 1, "reset_subsystems requires at least one index"
-    strides, measured_dims = _build_measurement_layout(dims, indices)
-    return _sv_reset_kernel(
-        np.ascontiguousarray(state), strides, measured_dims, float(rng.random())
+    # Release the CDF before allocating the caller's independent result.
+    index = _searchsorted_right(
+        _sv_cdf(np.ascontiguousarray(state)), float(rng.random())
     )
+    return _project_statevector(state, index, indices, dims, reset=True)
 
 
 def _reset_density_matrix(

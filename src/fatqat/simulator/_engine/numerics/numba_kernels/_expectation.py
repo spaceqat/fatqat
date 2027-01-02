@@ -26,7 +26,7 @@ from .._observable_terms import (
     _term_masks,
     _y_count,
 )
-from ._apply import _advance_base, _contiguous_run, _spread_base
+from ._layouts import _advance_base, _contiguous_run, _spread_base
 from ._measurement import _searchsorted_right
 
 
@@ -141,6 +141,19 @@ def qubit_statevector_term(
         return _projected_term(state, x_mask, z_mask, zero_mask, one_mask)
     size = state.shape[0]
     total = 0.0
+    if size >= 4 * _BLOCK:
+        # Within each power-of-two block the parity pattern is identical
+        # up to one overall sign given by the remaining high bits.
+        signs = np.empty(_BLOCK, dtype=np.float64)
+        for i in range(_BLOCK):
+            signs[i] = -1.0 if _odd_parity(i & z_mask) else 1.0
+        for start in range(0, size, _BLOCK):
+            block = 0.0
+            for i in range(min(_BLOCK, size - start)):
+                value = state[start + i]
+                block += signs[i] * (value.real * value.real + value.imag * value.imag)
+            total += -block if _odd_parity(start & z_mask) else block
+        return complex(total)
     for start in range(0, size, _BLOCK):
         stop = min(start + _BLOCK, size)
         block = 0.0

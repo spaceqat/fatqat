@@ -706,10 +706,11 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     # Every built-in parametric gate, including constant fields, U2's fixed
     # theta, and qutrit subspace rotations, bound inside the compiled sweep.
     a, b, c = fq.Parameter("a"), fq.Parameter("b"), fq.Parameter("c")
-    qubits = fq.QuantumRegister(2)
+    qubits = fq.QuantumRegister(3)
     qutrit = fq.QuantumRegister(1, dim=3)
     program = fq.Program([qubits, qutrit])
     # Shared dense and permutation gates surround row-specific products.
+    program.add(ops.H, qubits[2])
     program.add(ops.H, qubits[1])
     program.add(ops.CX, (qubits[1], qubits[0]))
     # Fixed dense factors before and between varying phases need a dense slot.
@@ -737,6 +738,11 @@ def test_compiled_sweep_formulas_match_numpy_runtime(fusion):
     program.add(ops.SubspaceRY(b, (1, 2)), qutrit[0])
     program.add(ops.CX, (control, target))
     program.add(ops.SubspaceRZ(c, (0, 1)), qutrit[0])
+    # Two parity phases share a wire but act on different bit pairs.
+    for source, phase in ((qubits[2], ops.Phase(c)), (target, ops.RZ(a))):
+        program.add(ops.CX, (source, control))
+        program.add(phase, control)
+        program.add(ops.CX, (source, control))
     program.add(ops.S, target)
     program.add(ops.H, control)
     values = np.random.default_rng(4).uniform(-np.pi, np.pi, (3, 5))

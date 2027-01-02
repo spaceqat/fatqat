@@ -6,10 +6,20 @@ import numpy as np
 from numba import njit, prange
 
 from .._gate_matrices import _DENSE, _DIAGONAL, _PERMUTATION
+from ._apply_tiles import (
+    _try_apply_product_tiles,
+    _run_tile,
+    _try_apply_contiguous_range,
+    _try_apply_dense_eight_range,
+)
+from ._layouts import _advance_base, _contiguous_run, _spread_base
 
 # CSR is selected during operand preparation, not by `_classify_matrix`.
 # `_SPARSE` extends the structure codes in `_gate_matrices`; values must stay distinct.
 _SPARSE = 3
+_MIN_QUBIT_TILE_STRIDE = 32
+# Relabelling permutation rows in address order pays off for large states.
+_RUN_ORDER_MIN_SIZE = 1 << 16
 
 
 @njit(cache=True)
@@ -40,36 +50,6 @@ def _classify_matrix(
         if column != r:
             is_diagonal = False
     return _DIAGONAL if is_diagonal else _PERMUTATION
-
-
-@njit(cache=True)
-def _spread_base(
-    start: int, comp_strides: np.ndarray, comp_dims: np.ndarray, counter: np.ndarray
-) -> int:  # pragma: no cover - compiled by Numba
-    """Spread coset index ``start`` into odometer ``counter``; return its flat base."""
-    base = 0
-    remainder = start
-    for i in range(comp_strides.shape[0]):
-        digit = remainder % comp_dims[i]
-        remainder = remainder // comp_dims[i]
-        counter[i] = digit
-        base += digit * comp_strides[i]
-    return base
-
-
-@njit(cache=True, inline="always")
-def _advance_base(
-    base: int, comp_strides: np.ndarray, comp_dims: np.ndarray, counter: np.ndarray
-) -> int:  # pragma: no cover - compiled by Numba
-    """Advance the odometer one coset, returning the next flat base."""
-    for i in range(comp_strides.shape[0]):
-        counter[i] += 1
-        base += comp_strides[i]
-        if counter[i] < comp_dims[i]:
-            return base
-        counter[i] = 0
-        base -= comp_strides[i] * comp_dims[i]
-    return base
 
 
 @njit(cache=True)
@@ -166,294 +146,6 @@ def _apply_permutation_range(
         base = _advance_base(base, comp_strides, comp_dims, counter)
 
 
-# --- contiguous-run walk (diagonal, permutation, and small dense gates) ---
-#
-# Subsystem 0 varies fastest in the flat layout. If the gate does not act on
-# any subsystem below its lowest target, consecutive cosets sit at consecutive
-# flat positions. A run of such cosets can then be applied as plain array loops:
-# the odometer advances once per run instead of once per coset, and LLVM
-# vectorizes the inner loops.
-#
-# - `_MIN_RUN_LENGTH`: shorter tiles leave too little work to vectorize.
-# - `_MAX_RUN_DENSE_DIM`: a dense row costs ``D`` multiply-adds per amplitude
-#   in either walk, so for larger ``D`` the arithmetic dominates and the extra
-#   scratch traffic no longer pays off. Eight-row products have a separate
-#   vectorized walk in `_apply_dense_eight_range`.
-# - `_RUN_TILE`: runs are split into tiles of at most this many cosets.
-# - `_RUN_ORDER_MIN_SIZE`: permutations are relabelled into address order
-#   (`_run_walk_order`) only for states of at least this many amplitudes
-#   (1 MiB). Larger states stream from memory, where in-order rows of adjacent
-#   multi-qubit targets were up to 1.7x faster; at 16384 amplitudes and below
-#   the order made no difference.
-#
-# The walk is chosen per range, since each thread allocates and touches its own
-# scratch; the per-range cost of these checks is a few integer operations.
-#
-# - `_RUN_SCRATCH`: a tile's ``D`` scratch rows hold at most this many
-#   amplitudes (128 KiB), so wider permutations use narrower tiles. A gate too
-#   wide for a tile of `_MIN_RUN_LENGTH`, more than 1024 rows (over 10 qubits),
-#   keeps the coset walk: its scratch would not fit, and short ranges of such
-#   gates lost to the coset walk in benchmarks. Diagonal gates have no
-#   scratch and are not narrowed.
-# - `_RUN_SMALL_SCRATCH`: a tile whose scratch exceeds this many amplitudes
-#   (4 KiB) needs a range of at least two tiles to pay for it. One-tile ranges
-#   with 32 KiB of scratch, such as a three-qubit gate on 14 qubits split over
-#   eight threads, were slower than the coset walk in benchmarks.
-_MIN_RUN_LENGTH = 8
-_MAX_RUN_DENSE_DIM = 6
-_RUN_TILE = 256
-_RUN_ORDER_MIN_SIZE = 1 << 16
-_RUN_SCRATCH = 8192
-_RUN_SMALL_SCRATCH = 256
-
-
-@njit(cache=True)
-def _contiguous_run(
-    comp_strides: np.ndarray, comp_dims: np.ndarray
-) -> tuple[int, int]:  # pragma: no cover - compiled by Numba
-    """Return how many complement subsystems form the run, and its length.
-
-    Complement subsystems are ordered by stride. The leading ones lie below
-    every target exactly as long as each stride equals the product of the
-    dimensions before it; their cosets are then consecutive flat positions.
-    """
-    run = 1
-    count = 0
-    while count < comp_strides.shape[0] and comp_strides[count] == run:
-        run *= comp_dims[count]
-        count += 1
-    return count, run
-
-
-@njit(cache=True, inline="always")
-def _run_tile(
-    scratch_rows, run_length
-) -> tuple[int, int]:  # pragma: no cover - compiled by Numba
-    """Return the run walk's tile width and the shortest range that may use it.
-
-    ``scratch_rows`` is ``D``, or 0 for a diagonal gate. Both values are in
-    cosets; a tile below `_MIN_RUN_LENGTH` means the run walk is not used.
-    Kept branch-free: computing the tile under an ``if`` made LLVM
-    compile the tile loops about twice as slow for runs of 8.
-    """
-    tile = min(run_length, _RUN_TILE, _RUN_SCRATCH // max(1, scratch_rows))
-    small = scratch_rows * tile <= _RUN_SMALL_SCRATCH
-    return tile, _MIN_RUN_LENGTH if small else 2 * tile
-
-
-@njit(cache=True, inline="always")
-def _apply_dense_tile(
-    state, matrix, offsets, scratch, first, width
-) -> None:  # pragma: no cover - compiled by Numba
-    """Apply a dense matrix to ``width`` consecutive cosets starting at ``first``.
-
-    Each output row is summed from zero in column order, like
-    `_apply_dense_range`, so both walks give bit-identical results.
-    """
-    local_dim = offsets.shape[0]
-    # Unroll the same sums over contiguous views so LLVM can vectorize
-    # across cosets and write each scratch element only once.
-    if local_dim == 2:
-        x = state[first + offsets[0] : first + offsets[0] + width]
-        y = state[first + offsets[1] : first + offsets[1] + width]
-        for r in range(2):
-            a, b = matrix[r, 0], matrix[r, 1]
-            for j in range(width):
-                scratch[r, j] = 0j + a * x[j] + b * y[j]
-    elif local_dim == 3:
-        x = state[first + offsets[0] : first + offsets[0] + width]
-        y = state[first + offsets[1] : first + offsets[1] + width]
-        z = state[first + offsets[2] : first + offsets[2] + width]
-        for r in range(3):
-            a, b, c = matrix[r, 0], matrix[r, 1], matrix[r, 2]
-            for j in range(width):
-                scratch[r, j] = 0j + a * x[j] + b * y[j] + c * z[j]
-    elif local_dim == 4:
-        x = state[first + offsets[0] : first + offsets[0] + width]
-        y = state[first + offsets[1] : first + offsets[1] + width]
-        z = state[first + offsets[2] : first + offsets[2] + width]
-        w = state[first + offsets[3] : first + offsets[3] + width]
-        for r in range(4):
-            a, b = matrix[r, 0], matrix[r, 1]
-            c, d = matrix[r, 2], matrix[r, 3]
-            for j in range(width):
-                scratch[r, j] = 0j + a * x[j] + b * y[j] + c * z[j] + d * w[j]
-    else:
-        for r in range(local_dim):
-            row = scratch[r]
-            coefficient = matrix[r, 0]
-            source = first + offsets[0]
-            for j in range(width):
-                row[j] = (0.0 + 0.0j) + coefficient * state[source + j]
-            for c in range(1, local_dim):
-                coefficient = matrix[r, c]
-                source = first + offsets[c]
-                for j in range(width):
-                    row[j] += coefficient * state[source + j]
-    for r in range(local_dim):
-        row = scratch[r]
-        target = first + offsets[r]
-        for j in range(width):
-            state[target + j] = row[j]
-
-
-@njit(cache=True, inline="always")
-def _apply_diagonal_tile(
-    state, diagonal, offsets, first, width
-) -> None:  # pragma: no cover - compiled by Numba
-    """Apply a diagonal matrix to ``width`` consecutive cosets."""
-    for r in range(offsets.shape[0]):
-        factor = diagonal[r]
-        target = first + offsets[r]
-        for j in range(width):
-            state[target + j] *= factor
-
-
-@njit(cache=True, inline="always")
-def _apply_permutation_tile(
-    state, columns, values, offsets, scratch, first, width
-) -> None:  # pragma: no cover - compiled by Numba
-    """Apply a phased permutation to ``width`` consecutive cosets.
-
-    The inputs are copied to ``scratch`` first, since outputs overwrite them.
-    """
-    local_dim = offsets.shape[0]
-    for c in range(local_dim):
-        row = scratch[c]
-        source = first + offsets[c]
-        for j in range(width):
-            row[j] = state[source + j]
-    for r in range(local_dim):
-        row = scratch[columns[r]]
-        factor = values[r]
-        target = first + offsets[r]
-        for j in range(width):
-            state[target + j] = factor * row[j]
-
-
-@njit(cache=True)
-def _apply_contiguous_range(
-    state,
-    code,
-    matrix,
-    columns,
-    values,
-    offsets,
-    comp_strides,
-    comp_dims,
-    run_subsystems,
-    run_length,
-    tile,
-    start,
-    end,
-) -> None:  # pragma: no cover - compiled by Numba
-    """Apply cosets ``[start, end)``, walking them in runs of ``run_length``.
-
-    Coset ``k`` sits ``k % run_length`` positions after the start of run
-    ``k // run_length``. The odometer only steps over the complement subsystems
-    above the run. ``start`` and ``end`` may fall inside a run, so the result
-    does not depend on how the cosets are split between threads. ``tile`` comes
-    from `_run_tile` and is narrowed further to the range.
-    """
-    outer_strides = comp_strides[run_subsystems:]
-    outer_dims = comp_dims[run_subsystems:]
-    counter = np.empty(outer_strides.shape[0], dtype=np.int64)
-    tile = min(tile, end - start)
-    scratch_rows = 0 if code == _DIAGONAL else offsets.shape[0]
-    scratch = np.empty((scratch_rows, tile), state.dtype)
-    outer = start // run_length
-    position = start - outer * run_length
-    base = _spread_base(outer, outer_strides, outer_dims, counter)
-    remaining = end - start
-    while remaining > 0:
-        stop = min(run_length, position + remaining)
-        while position < stop:
-            width = min(tile, stop - position)
-            first = base + position
-            if code == _DIAGONAL:
-                _apply_diagonal_tile(state, values, offsets, first, width)
-            elif code == _PERMUTATION:
-                _apply_permutation_tile(
-                    state, columns, values, offsets, scratch, first, width
-                )
-            else:
-                _apply_dense_tile(state, matrix, offsets, scratch, first, width)
-            position += width
-            remaining -= width
-        if remaining > 0:
-            base = _advance_base(base, outer_strides, outer_dims, counter)
-            position = 0
-
-
-@njit(cache=True, inline="always")
-def _apply_dense_eight_tile(
-    state, matrix, offsets, scratch, first, width
-) -> None:  # pragma: no cover - compiled by Numba
-    """Compute eight-term dots across contiguous cosets in column order."""
-    # Separate contiguous views let LLVM vectorize across cosets. Preserve
-    # the scalar sum order and buffer every row before overwriting inputs.
-    x0 = state[first + offsets[0] : first + offsets[0] + width]
-    x1 = state[first + offsets[1] : first + offsets[1] + width]
-    x2 = state[first + offsets[2] : first + offsets[2] + width]
-    x3 = state[first + offsets[3] : first + offsets[3] + width]
-    x4 = state[first + offsets[4] : first + offsets[4] + width]
-    x5 = state[first + offsets[5] : first + offsets[5] + width]
-    x6 = state[first + offsets[6] : first + offsets[6] + width]
-    x7 = state[first + offsets[7] : first + offsets[7] + width]
-    for r in range(8):
-        a0, a1 = matrix[r, 0], matrix[r, 1]
-        a2, a3 = matrix[r, 2], matrix[r, 3]
-        a4, a5 = matrix[r, 4], matrix[r, 5]
-        a6, a7 = matrix[r, 6], matrix[r, 7]
-        for j in range(width):
-            scratch[r, j] = (
-                0j
-                + a0 * x0[j]
-                + a1 * x1[j]
-                + a2 * x2[j]
-                + a3 * x3[j]
-                + a4 * x4[j]
-                + a5 * x5[j]
-                + a6 * x6[j]
-                + a7 * x7[j]
-            )
-    for r in range(8):
-        target = first + offsets[r]
-        for j in range(width):
-            state[target + j] = scratch[r, j]
-
-
-@njit(cache=True)
-def _apply_dense_eight_range(
-    state, matrix, offsets, comp_strides, comp_dims, start, end
-) -> None:  # pragma: no cover - compiled by Numba
-    """Apply an eight-row matrix in tiles when the cosets are contiguous.
-
-    Keep the unrolled dot out of `_apply_contiguous_range`. Inlining it
-    there also slowed the four-row density-matrix path in benchmarks.
-    """
-    count, run = _contiguous_run(comp_strides, comp_dims)
-    tile, shortest = _run_tile(8, run)
-    if tile < _MIN_RUN_LENGTH or end - start < shortest:
-        _apply_dense_range(state, matrix, offsets, comp_strides, comp_dims, start, end)
-        return
-    strides, dims = comp_strides[count:], comp_dims[count:]
-    counter = np.empty(strides.size, dtype=np.int64)
-    scratch = np.empty((8, tile), state.dtype)
-    first_run = start // run
-    base = _spread_base(first_run, strides, dims, counter)
-    # A worker can start and stop inside a run.
-    for outer in range(first_run, (end - 1) // run + 1):
-        lo = max(0, start - outer * run)
-        hi = min(run, end - outer * run)
-        for position in range(lo, hi, tile):
-            width = min(tile, hi - position)
-            _apply_dense_eight_tile(
-                state, matrix, offsets, scratch, base + position, width
-            )
-        base = _advance_base(base, strides, dims, counter)
-
-
 @njit(cache=True)
 def _permutation_swaps(
     columns, values, offsets
@@ -524,6 +216,21 @@ def _apply_swap_range(
         base = _advance_base(base, strides, dims, counter)
 
 
+@njit(cache=True)
+def _apply_qubit_pairs(
+    state, matrix, stride, start, end
+) -> None:  # pragma: no cover - compiled by Numba
+    """Insert the target bit directly when a short run cannot amortize a tile."""
+    a, b, c, d = matrix[0, 0], matrix[0, 1], matrix[1, 0], matrix[1, 1]
+    for i in range(start, end):
+        # Duplicate the high part of i, opening a zero at the target bit.
+        left = i + (i & -stride)
+        right = left + stride
+        x, y = state[left], state[right]
+        state[left] = 0j + a * x + b * y
+        state[right] = 0j + c * x + d * y
+
+
 # --- coset-range dispatch ---
 
 
@@ -543,17 +250,23 @@ def _apply_resolved_range(
 ) -> None:  # pragma: no cover - compiled by Numba
     """Route one coset range to the structure-specialized kernel.
 
-    Dense uses the full ``matrix``; diagonal uses ``values[row]`` only.
-    Permutation uses one source ``columns[row]`` and multiplier ``values[row]``
-    per output row. CSR uses ``columns`` and ``values`` for its nonzero entries,
-    with ``indptr`` delimiting rows. Non-CSR representations omit ``indptr``;
-    each kernel ignores operands it does not use. Diagonal, permutation, and
-    small dense gates use `_apply_contiguous_range` for long enough runs.
-    Eight-row dense matrices have their own walk with the same tile rules.
+    Try exact structure-specific shortcuts first. Small dense matrices,
+    diagonals and permutations can walk contiguous runs. Larger dense
+    matrices and CSR maps can gather tiles. Direct kernels handle short
+    ranges and products that exceed the tile scratch limit.
     """
-    # Controlled phases leave the leading basis states unchanged. Keep
-    # the full coset layout and visit just the suffix in both walks.
-    if code == _DIAGONAL and values[0] == 1:
+    if code == _DENSE and offsets.size == 2:
+        stride = offsets[1]
+        if stride < _MIN_QUBIT_TILE_STRIDE and stride & (stride - 1) == 0:
+            _apply_qubit_pairs(state, matrix, stride, start, end)
+            return
+    elif code == _DENSE and offsets.size == 8:
+        if _try_apply_dense_eight_range(
+            state, matrix, offsets, comp_strides, comp_dims, start, end
+        ):
+            return
+    elif code == _DIAGONAL and values[0] == 1:
+        # Visit only the changed suffix, keeping the full coset layout.
         first = 1
         while first < values.size and values[first] == 1:
             first += 1
@@ -561,36 +274,47 @@ def _apply_resolved_range(
             return
         values = values[first:]
         offsets = offsets[first:]
-    if code == _PERMUTATION:
+    elif code == _PERMUTATION:
         swaps = _permutation_swaps(columns, values, offsets)
         if swaps is not None:
             _apply_swap_range(state, swaps, comp_strides, comp_dims, start, end)
             return
-    if (
-        code in (_DIAGONAL, _PERMUTATION)
-        or code == _DENSE
-        and offsets.shape[0] <= _MAX_RUN_DENSE_DIM
-    ):
-        run_subsystems, run_length = _contiguous_run(comp_strides, comp_dims)
-        scratch_rows = 0 if code == _DIAGONAL else offsets.shape[0]
-        tile, shortest = _run_tile(scratch_rows, run_length)
-        if tile >= _MIN_RUN_LENGTH and end - start >= shortest:
-            _apply_contiguous_range(
-                state,
-                code,
-                matrix,
-                columns,
-                values,
-                offsets,
-                comp_strides,
-                comp_dims,
-                run_subsystems,
-                run_length,
-                tile,
-                start,
-                end,
-            )
+    elif code == _SPARSE and indptr is not None:
+        if _try_apply_relaxation(
+            state, indptr, columns, values, offsets, comp_strides, comp_dims, start, end
+        ):
             return
+
+    if code in (_DIAGONAL, _PERMUTATION) or (
+        code == _DENSE and offsets.size in (2, 3, 4)
+    ):
+        if _try_apply_contiguous_range(
+            state,
+            code,
+            matrix,
+            columns,
+            values,
+            offsets,
+            comp_strides,
+            comp_dims,
+            start,
+            end,
+        ):
+            return
+    elif _try_apply_product_tiles(
+        state,
+        matrix,
+        columns,
+        values,
+        indptr,
+        offsets,
+        comp_strides,
+        comp_dims,
+        start,
+        end,
+    ):
+        return
+
     if code == _SPARSE and indptr is not None:
         _apply_sparse_range(
             state, indptr, columns, values, offsets, comp_strides, comp_dims, start, end
@@ -603,12 +327,34 @@ def _apply_resolved_range(
         _apply_permutation_range(
             state, columns, values, offsets, comp_strides, comp_dims, start, end
         )
-    elif offsets.shape[0] == 8:
-        _apply_dense_eight_range(
-            state, matrix, offsets, comp_strides, comp_dims, start, end
-        )
     else:
         _apply_dense_range(state, matrix, offsets, comp_strides, comp_dims, start, end)
+
+
+@njit(cache=True)
+def _apply_occupied_coset(
+    state, code, matrix, columns, values, offsets, strides, dims, index
+) -> tuple[int, int]:  # pragma: no cover - compiled by Numba
+    """Apply a gate when only one basis amplitude can be nonzero."""
+    # Invert _spread_base on the complement digits of the occupied index.
+    base = coset = 0
+    for k in range(dims.size - 1, -1, -1):
+        digit = (index // strides[k]) % dims[k]
+        base += digit * strides[k]
+        coset = coset * dims[k] + digit
+    _apply_resolved_range(
+        state, code, matrix, columns, values, offsets, strides, dims, coset, coset + 1
+    )
+    # Even a matrix with one nonzero per row can duplicate a column.
+    lo, hi = state.size, 0
+    for offset in offsets:
+        i = base + offset
+        if state[i] != 0j:
+            lo = min(lo, i)
+            hi = max(hi, i + 1)
+    if hi:
+        return lo, hi
+    return 0, state.size
 
 
 @njit(cache=True)
@@ -695,17 +441,12 @@ def _has_two_entries_per_row(indptr) -> bool:  # pragma: no cover - compiled by 
 
 
 @njit(cache=True)
-def _apply_sparse_range(
+def _try_apply_relaxation(
     state, indptr, indices, data, offsets, comp_strides, comp_dims, start, end
-) -> None:  # pragma: no cover - compiled by Numba
-    """Sparse ``D x D`` (CSR) application to cosets ``[start, end)``."""
-    local_dim = offsets.shape[0]
-    counter = np.empty(comp_strides.shape[0], dtype=np.int64)
-    base = _spread_base(start, comp_strides, comp_dims, counter)
-    # Qubit relaxation transfers population from |1> to |0> and scales
-    # both coherences. Match the exact CSR pattern, including row breaks.
-    if (
-        local_dim == 4
+) -> bool:  # pragma: no cover - compiled by Numba
+    """Apply a qubit relaxation map in place if the CSR pattern matches."""
+    if not (
+        offsets.size == 4
         and indices.size == 5
         and indptr[1] == 2
         and indptr[2] == 3
@@ -716,15 +457,28 @@ def _apply_sparse_range(
         and indices[3] == 2
         and indices[4] == 3
     ):
-        a, b, c, d = offsets[0], offsets[1], offsets[2], offsets[3]
-        for _ in range(start, end):
-            excited = state[base + d]
-            state[base + a] = data[0] * state[base + a] + data[1] * excited
-            state[base + b] *= data[2]
-            state[base + c] *= data[3]
-            state[base + d] = data[4] * excited
-            base = _advance_base(base, comp_strides, comp_dims, counter)
-        return
+        return False
+    counter = np.empty(comp_strides.size, dtype=np.int64)
+    base = _spread_base(start, comp_strides, comp_dims, counter)
+    a, b, c, d = offsets[0], offsets[1], offsets[2], offsets[3]
+    for _ in range(start, end):
+        excited = state[base + d]
+        state[base + a] = data[0] * state[base + a] + data[1] * excited
+        state[base + b] *= data[2]
+        state[base + c] *= data[3]
+        state[base + d] = data[4] * excited
+        base = _advance_base(base, comp_strides, comp_dims, counter)
+    return True
+
+
+@njit(cache=True)
+def _apply_sparse_range(
+    state, indptr, indices, data, offsets, comp_strides, comp_dims, start, end
+) -> None:  # pragma: no cover - compiled by Numba
+    """Sparse ``D x D`` (CSR) application to cosets ``[start, end)``."""
+    local_dim = offsets.shape[0]
+    counter = np.empty(comp_strides.shape[0], dtype=np.int64)
+    base = _spread_base(start, comp_strides, comp_dims, counter)
     # Pauli noise after a permutation can leave two entries per row.
     # Resolve both offsets once per range and skip the input gather.
     if indices.size == 2 * local_dim and _has_two_entries_per_row(indptr):
@@ -770,8 +524,7 @@ def _run_walk_order(layout: tuple, cosets_per_range: int) -> np.ndarray | None:
     if offsets.shape[0] * num_cosets < _RUN_ORDER_MIN_SIZE:
         return None
     _, run_length = _contiguous_run(comp_strides, comp_dims)
-    tile, shortest = _run_tile(offsets.shape[0], run_length)
-    if tile < _MIN_RUN_LENGTH or cosets_per_range < shortest:
+    if not _run_tile(offsets.size, run_length, cosets_per_range):
         return None
     if np.all(offsets[1:] > offsets[:-1]):
         return None

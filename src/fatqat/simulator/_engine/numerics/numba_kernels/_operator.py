@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from ._apply import _advance_base, _spread_base
+from ._layouts import _advance_base, _spread_base
 
 
 @njit(cache=True)

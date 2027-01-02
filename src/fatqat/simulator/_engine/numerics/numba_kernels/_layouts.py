@@ -11,7 +11,7 @@ from math import prod
 
 import numpy as np
 from numba import config as numba_config
-from numba import get_num_threads, threading_layer
+from numba import get_num_threads, njit, threading_layer
 
 # Numba fixes the launch pool's capacity at import time. ``set_num_threads``
 # changes only the active mask, so policy ceilings clamp to this configured
@@ -215,3 +215,54 @@ class _ApplyLayoutCache:
             layouts[target] = layout
         self._entries = entries
         return layouts
+
+
+# --- walking the complement of a target layout ---
+
+
+@njit(cache=True)
+def _spread_base(
+    start: int, comp_strides: np.ndarray, comp_dims: np.ndarray, counter: np.ndarray
+) -> int:  # pragma: no cover - compiled by Numba
+    """Spread coset index ``start`` into odometer ``counter``; return its flat base."""
+    base = 0
+    remainder = start
+    for i in range(comp_strides.shape[0]):
+        digit = remainder % comp_dims[i]
+        remainder = remainder // comp_dims[i]
+        counter[i] = digit
+        base += digit * comp_strides[i]
+    return base
+
+
+@njit(cache=True, inline="always")
+def _advance_base(
+    base: int, comp_strides: np.ndarray, comp_dims: np.ndarray, counter: np.ndarray
+) -> int:  # pragma: no cover - compiled by Numba
+    """Advance the odometer one coset, returning the next flat base."""
+    for i in range(comp_strides.shape[0]):
+        counter[i] += 1
+        base += comp_strides[i]
+        if counter[i] < comp_dims[i]:
+            return base
+        counter[i] = 0
+        base -= comp_strides[i] * comp_dims[i]
+    return base
+
+
+@njit(cache=True)
+def _contiguous_run(
+    comp_strides: np.ndarray, comp_dims: np.ndarray
+) -> tuple[int, int]:  # pragma: no cover - compiled by Numba
+    """Return how many complement subsystems form the run, and its length.
+
+    Complement subsystems are ordered by stride. The leading ones lie below
+    every target exactly as long as each stride equals the product of the
+    dimensions before it; their cosets are then consecutive flat positions.
+    """
+    run = 1
+    count = 0
+    while count < comp_strides.shape[0] and comp_strides[count] == run:
+        run *= comp_dims[count]
+        count += 1
+    return count, run

@@ -192,8 +192,8 @@ def schedule(
 
     With ``formula_max_dim``, the kernel binds formulas and fixed dense qubit
     factors together. Only products with a formula are eligible below the
-    threshold for fixed gates. A qubit phase enclosed by matching CX gates
-    keeps its two values and applies them to the parity of the pair.
+    threshold for fixed gates. Adjacent CX–phase–CX triples can share a
+    diagonal because each pair of CX gates restores its input bits.
     """
     physical_size = prod(system_dims)
     size = physical_size * repetitions
@@ -210,6 +210,7 @@ def schedule(
     latest: dict[int, _GateBlock] = {}
     trailing: _GateBlock | None = None
     parity = _parity_phases(plan) if merge_formulas else {}
+    phase_targets: frozenset[int] = frozenset()
     index = 0
     while index < len(plan):
         step = plan[index]
@@ -217,9 +218,21 @@ def schedule(
             if group := parity[index]:
                 latest.clear()
                 trailing = None
-                blocks.append(group)
+                assert limits is not None
+                combined = phase_targets.union(step.target_indices)
+                if (
+                    phase_targets
+                    and _local_dim(combined, system_dims) <= limits.max_parity_dim
+                ):
+                    blocks[-1].extend(group)
+                    phase_targets = combined
+                else:
+                    blocks.append(group)
+                    phase_targets = frozenset(step.target_indices)
             index += 1
             continue
+        if phase_targets:
+            phase_targets = frozenset()
         pair = (
             fuse_channels
             and index + 1 < len(plan)

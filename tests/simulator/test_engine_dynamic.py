@@ -97,8 +97,10 @@ def test_measure_subsystems_consumes_one_rng_draw_for_grouped_event():
 def test_reset_subsystems_resets_all_targets_with_one_grouped_collapse(sv_reset):
     state = np.zeros(12, dtype=complex)
     state[[5, 11]] = 1 / np.sqrt(2)  # q0=1, q1=2; q2 remains in superposition.
+    original = state.copy()
     rng = np.random.default_rng(0)
     result = sv_reset(state, (1, 0), (2, 3, 2), rng)
+    np.testing.assert_array_equal(state, original)
     expected = np.zeros(12, dtype=complex)
     expected[[0, 6]] = 1 / np.sqrt(2)
     assert np.allclose(result, expected)
