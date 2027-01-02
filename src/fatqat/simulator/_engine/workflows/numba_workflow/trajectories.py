@@ -110,6 +110,26 @@ def _plan_compilable(plan: Sequence[ResolvedStep]) -> bool:
     )
 
 
+def _channel_payload(kraus_ops: Sequence[np.ndarray]) -> tuple:
+    """Prepare the numerical data shared by occurrences of one channel."""
+    branches = _sampled_unitary_branches(tuple(kraus_ops))
+    if branches is None:
+        stack = _kraus_stack(kraus_ops)
+        sampling = None
+    else:
+        probabilities, unitaries, identities = branches
+        stack = _kraus_stack(unitaries)
+        # Match the running sums and division in _inverse_cdf_pick.
+        cumulative = np.cumsum(probabilities)
+        sampling = cumulative / cumulative[-1], identities
+
+    mmat = stack.conj().swapaxes(1, 2) @ stack
+    # Count exactly, including any tiny off-diagonal contribution.
+    diagonal = np.diagonal(mmat, axis1=1, axis2=2)
+    is_diagonal = np.count_nonzero(mmat) == np.count_nonzero(diagonal)
+    return stack, mmat, is_diagonal, sampling
+
+
 def _compile_channel_table(entries: Sequence[tuple]) -> tuple:
     """Flatten a plan's channel occurrences for the compiled multi-shot kernel.
 
@@ -152,45 +172,22 @@ def _compile_channel_table(entries: Sequence[tuple]) -> tuple:
     comp_len: list[int] = []
     cdf_ptr: list[int] = []
     mmat_diag: list[int] = []
-    kra_flat: list[complex] = []
-    mmat_flat: list[complex] = []
+    kra_flat: list[np.ndarray] = []
+    mmat_flat: list[np.ndarray] = []
+    kra_size = 0
     off_flat: list[int] = []
     comp_stride_flat: list[int] = []
     comp_dim_flat: list[int] = []
     cdf_flat: list[float] = []
     ident_flat: list[int] = []
 
+    payloads: dict[tuple, int] = {}
     for kraus_ops, offsets, comp_strides, comp_dims in entries:
-        branches = _sampled_unitary_branches(tuple(kraus_ops))
-        if branches is None:
-            cdf_ptr.append(-1)
-            stack = _kraus_stack(kraus_ops)
-        else:
-            probabilities, unitaries, identities = branches
-            cdf_ptr.append(len(cdf_flat))
-            # Same running sums and division `_inverse_cdf_pick` would do per
-            # draw, so a search over this finds the index it would have.
-            cumulative = np.cumsum(probabilities)
-            cdf_flat.extend(float(c) for c in cumulative / cumulative[-1])
-            ident_flat.extend(int(flag) for flag in identities)
-            stack = _kraus_stack(unitaries)
         assert (
-            stack.shape[1] == offsets.shape[0]
+            kraus_ops[0].shape[0] == offsets.shape[0]
         ), "Kraus dimension must equal the coset layout's local dimension"
-        kra_ptr.append(len(kra_flat))
-        num_kraus.append(stack.shape[0])
-        local_dim.append(stack.shape[1])
-        kra_flat.extend(stack.ravel().tolist())
-        diagonal_only = True
-        for kraus in stack:
-            mmat = kraus.conj().T @ kraus
-            mmat_flat.extend(mmat.ravel().tolist())
-            # Exact zeros, like `_classify_matrix`: a merely tiny off-diagonal
-            # entry is a real one and must take the general path.
-            diagonal_only = diagonal_only and not np.any(
-                mmat - np.diag(np.diagonal(mmat))
-            )
-        mmat_diag.append(int(diagonal_only))
+        num_kraus.append(len(kraus_ops))
+        local_dim.append(offsets.shape[0])
         off_ptr.append(len(off_flat))
         off_flat.extend(int(o) for o in offsets)
         comp_ptr.append(len(comp_stride_flat))
@@ -198,8 +195,39 @@ def _compile_channel_table(entries: Sequence[tuple]) -> tuple:
         comp_stride_flat.extend(int(s) for s in comp_strides)
         comp_dim_flat.extend(int(d) for d in comp_dims)
 
+        # Lowering may copy the same channel for different occurrences.
+        # Share only identical operators in order, never the target layout.
+        key = offsets.size, tuple((op.dtype, op.tobytes()) for op in kraus_ops)
+        previous = payloads.get(key)
+        if previous is not None:
+            kra_ptr.append(kra_ptr[previous])
+            cdf_ptr.append(cdf_ptr[previous])
+            mmat_diag.append(mmat_diag[previous])
+            continue
+        payloads[key] = len(kra_ptr)
+        stack, mmat, diagonal, sampling = _channel_payload(kraus_ops)
+        if sampling is None:
+            cdf_ptr.append(-1)
+        else:
+            cdf, identities = sampling
+            cdf_ptr.append(len(cdf_flat))
+            cdf_flat.extend(float(c) for c in cdf)
+            ident_flat.extend(int(flag) for flag in identities)
+        kra_ptr.append(kra_size)
+        kra_size += stack.size
+        kra_flat.append(stack)
+        mmat_flat.append(mmat)
+        mmat_diag.append(int(diagonal))
+
+    payloads.clear()  # Release cached byte keys before joining the buffers.
+
     def i64(values):
         return np.asarray(values, dtype=np.int64)
+
+    def c128(arrays):
+        if not arrays:
+            return np.empty(0, dtype=np.complex128)
+        return np.concatenate(arrays, axis=None)
 
     return (
         i64(kra_ptr),
@@ -210,8 +238,8 @@ def _compile_channel_table(entries: Sequence[tuple]) -> tuple:
         i64(comp_len),
         i64(cdf_ptr),
         i64(mmat_diag),
-        np.asarray(kra_flat, dtype=np.complex128),
-        np.asarray(mmat_flat, dtype=np.complex128),
+        c128(kra_flat),
+        c128(mmat_flat),
         i64(off_flat),
         i64(comp_stride_flat),
         i64(comp_dim_flat),

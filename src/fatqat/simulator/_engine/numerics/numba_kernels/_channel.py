@@ -147,6 +147,19 @@ def _reduced_diagonal(
     """
     d = offsets.shape[0]
     diagonal = np.zeros(d, dtype=np.float64)
+    if d == 2:
+        # Visit the same pairs as the diagonal branch application, keeping
+        # each population in a scalar and preserving flat summation order.
+        stride = offsets[1]
+        zero = 0.0
+        one = 0.0
+        for start in range(0, state.size, 2 * stride):
+            for j in range(start, start + stride):
+                a, b = state[j], state[j + stride]
+                zero += a.real * a.real + a.imag * a.imag
+                one += b.real * b.real + b.imag * b.imag
+        diagonal[0], diagonal[1] = zero, one
+        return diagonal
     counter = np.empty(comp_strides.shape[0], dtype=np.int64)
     base = _spread_base(0, comp_strides, comp_dims, counter)
     for _ in range(cosets):
