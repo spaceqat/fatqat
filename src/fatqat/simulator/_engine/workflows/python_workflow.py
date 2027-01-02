@@ -28,36 +28,38 @@ from ...._backends.steps import (
 from ..._execution_contract import _RunContext
 from ...custom_operations import ExecutionContext
 from ..state import EvolutionState, QuantumDataT
-from ._reporting import (
-    ERASURE_DIGIT,
-    _map_physical_digit,
-    _report_digit,
-    _terminal_counts,
-)
+from ._reporting import _reported_digits, _terminal_counts
 
 
 @dataclass(frozen=True, slots=True)
 class _MeasurementKernels(Generic[QuantumDataT]):
-    """Runtime functions shared across evolutions, with no engine or state binding.
+    """Runtime functions for single collapse and repeated sampling.
 
-    Projection returns native quantum storage. The distribution is prepared
-    for the paired sampler (probabilities or a CDF). The sampler consumes the supplied
-    generator, preserving each runtime's existing sampling algorithm and draws.
-    ``shots=None`` requests one integer outcome; otherwise it returns an array.
-    Compiled workflows call their kernels directly, without this Python bundle.
-
-    Sampled outcomes are flat little-endian basis indices unless ``levels`` is
-    given: then they are the representation's own indices, and ``levels``
-    returns the measured subsystems' levels, one row per outcome.
+    Collapse returns updated storage and an index valid only for the measured
+    digits. Indices use little-endian basis order unless ``levels`` decodes
+    the representation's own indices. Repeated draws share a distribution.
     """
 
     distribution: Callable[[QuantumDataT], np.ndarray]
-    project: Callable[[QuantumDataT, int, Sequence[int], Sequence[int]], QuantumDataT]
+    collapse: Callable[
+        [QuantumDataT, Sequence[int], Sequence[int], np.random.Generator],
+        tuple[QuantumDataT, int],
+    ]
     sample: Callable[[np.ndarray, np.random.Generator, int | None], int | np.ndarray]
     levels: Callable[[QuantumDataT, np.ndarray, Sequence[int]], np.ndarray] | None = (
         None
     )
     consume_distribution: Callable[[QuantumDataT], np.ndarray] | None = None
+
+    @classmethod
+    def from_projection(cls, distribution, project, sample, levels=None):
+        """Bind a collapse for representations that sample before projecting."""
+
+        def collapse(quantum, indices, dims, rng):
+            index = int(sample(distribution(quantum), rng, None))
+            return project(quantum, index, indices, dims), index
+
+        return cls(distribution, collapse, sample, levels)
 
 
 # Reset consumes randomness only for statevectors. The numerical function owns
@@ -120,26 +122,28 @@ def _collapse(
     """Sample a physical outcome and replace the state with its projection."""
     if kernels is None:
         raise NotImplementedError("operator execution cannot represent a measurement")
-    index = int(kernels.sample(kernels.distribution(state.quantum), rng, None))
-    state.quantum = kernels.project(state.quantum, index, indices, dims)
+    state.quantum, index = kernels.collapse(state.quantum, indices, dims, rng)
     return index
 
 
-def _measure_subsystems(
+def _measure(
     state: EvolutionState[QuantumDataT],
     kernels: _MeasurementKernels[QuantumDataT] | None,
     dims: Sequence[int],
-    indices: Sequence[int],
+    step: MeasurementStep,
     rng: np.random.Generator,
 ) -> tuple[int, ...]:
-    """Collapse one grouped event and decode its physical subsystem digits."""
-    assert len(indices) >= 1, "measure_subsystems requires at least one index"
+    """Collapse on the physical outcome and return reported values in operand order."""
+    indices = step.measured_indices
+    assert indices, "measurement requires at least one index"
     flat = _collapse(state, kernels, dims, indices, rng)
     if kernels.levels is not None:
-        return tuple(
+        digits = tuple(
             int(level) for level in kernels.levels(state.quantum, [flat], indices)[0]
         )
-    return tuple((flat // prod(dims[:index])) % dims[index] for index in indices)
+    else:
+        digits = tuple((flat // prod(dims[:index])) % dims[index] for index in indices)
+    return _reported_digits(step, digits, state.classical.occupied, rng)
 
 
 def _reset_subsystems(
@@ -290,30 +294,11 @@ def _run_one_shot(
                         )
         elif isinstance(step, MeasurementStep):
             assert clbits is not None, "measurement requires classical digits"
-            bits = _measure_subsystems(
-                state,
-                execution.measurement,
-                context.system_dims,
-                step.measured_indices,
-                rng,
+            digits = _measure(
+                state, execution.measurement, context.system_dims, step, rng
             )
-            confusions = step.confusions or (None,) * len(bits)
-            maps = step.reported_digit_maps or (None,) * len(bits)
-            # The collapse keeps the physical outcome; only its mapped,
-            # optionally confused report is written to the clbits.
-            for m, c, bit, reported_map, confusion in zip(
-                step.measured_indices,
-                step.classical_indices,
-                bits,
-                maps,
-                confusions,
-            ):
-                if occupied is not None and m not in occupied:
-                    clbits[c] = ERASURE_DIGIT
-                else:
-                    clbits[c] = _report_digit(
-                        _map_physical_digit(bit, reported_map), confusion, rng
-                    )
+            for c, digit in zip(step.classical_indices, digits):
+                clbits[c] = digit
         elif isinstance(step, ResetStep):
             if _condition_matches(step.condition, clbits) and (
                 occupied is None or all(t in occupied for t in step.reset_indices)

@@ -1,6 +1,7 @@
 """Physical measurement, reported-digit mapping, and classical confusion."""
 
 import numpy as np
+import pytest
 
 from fatqat.simulator import EvolutionState
 from fatqat.simulator._engine.state import _LoweredBasisState
@@ -11,14 +12,16 @@ from fatqat.simulator._execution_contract import (
 from fatqat._backends.steps import ApplyMatrixStep, MeasurementStep
 from fatqat.implementation.matrices import shift_matrix
 from fatqat.simulator._engine.engines.numpy_engine import NumpySVEngine
+from fatqat.simulator._engine.engines.numba_engine import NumbaSVEngine
 from fatqat.simulator._engine._execution_policy import _ExecutionPolicy
 
 
-def test_reported_digit_mapping_precedes_confusion_and_feedforward():
+@pytest.mark.parametrize("engine_type", [NumpySVEngine, NumbaSVEngine])
+def test_reported_digit_mapping_precedes_confusion_and_feedforward(engine_type):
     """A physical qutrit outcome can report a bit without changing its state."""
     always_flip = np.array([[0.0, 1.0], [1.0, 0.0]])
     x = np.array([[0, 1], [1, 0]], dtype=complex)
-    engine = NumpySVEngine()
+    engine = engine_type()
     plan = (
         ApplyMatrixStep(matrix=shift_matrix(3, 2), target_indices=(0,)),
         MeasurementStep(

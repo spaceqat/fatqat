@@ -25,11 +25,29 @@ if TYPE_CHECKING:
 ERASURE_DIGIT = 2
 
 
-def _map_physical_digit(physical_digit: int, reported_digit_map) -> int:
-    """Map one physical measurement outcome to its reported classical digit."""
-    if reported_digit_map is None:
-        return physical_digit
-    return reported_digit_map[physical_digit]
+def _reported_digits(
+    step: MeasurementStep,
+    physical: tuple[int, ...],
+    occupied: set[int] | None,
+    rng: np.random.Generator,
+) -> tuple[int, ...]:
+    """Map physical digits before readout noise, skipping draws for empty sites."""
+    maps = step.reported_digit_maps
+    confusions = step.confusions
+    if occupied is None and maps is None and confusions is None:
+        return physical
+    reported = []
+    for i, target in enumerate(step.measured_indices):
+        if occupied is not None and target not in occupied:
+            reported.append(ERASURE_DIGIT)
+            continue
+        digit = physical[i]
+        if maps is not None:
+            digit = maps[i][digit]
+        if confusions is not None:
+            digit = _report_digit(digit, confusions[i], rng)
+        reported.append(digit)
+    return tuple(reported)
 
 
 def _report_digit(reported_digit: int, confusion, rng: np.random.Generator) -> int:

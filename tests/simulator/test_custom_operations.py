@@ -328,6 +328,46 @@ class IdentityImplementation(CustomOperationImplementation):
         return state
 
 
+class RecordShot(CustomOperationImplementation):
+    @staticmethod
+    def execute(operation, state, context):
+        state.classical.extra[operation.tag] = (state.quantum, context.rng.random())
+        return state
+
+
+@pytest.mark.parametrize("runtime", ["numpy", "numba"])
+@pytest.mark.parametrize("reset", [False, True])
+def test_grouped_collapse_preserves_retained_state_and_draw_order(runtime, reset):
+    bell = np.array([1, 0, 0, 1], dtype=complex) / np.sqrt(2)
+    program = fq.Program(2, 2)
+    program.add(Tagged("before"), 0)
+    if reset:
+        program.add(ops.Reset, (0, 1))
+    program.measure((0, 1), (0, 1))
+    program.add(Tagged("after"), 0)
+    simulator = simulator_for(Tagged, RecordShot(), runtime)
+    result = simulator.run(
+        program,
+        initial_state=bell,
+        shots=1,
+        execution_config={"seed": 11},
+        result_config={"final_classical_state": True, "final_state": True},
+    ).result()
+
+    classical = result.get_classical_state()
+    before, first_draw = classical.extra["before"]
+    np.testing.assert_allclose(before, bell)
+    rng = np.random.default_rng(np.random.SeedSequence(11).spawn(1)[0])
+    assert first_draw == rng.random()
+    outcome = rng.choice(4, p=[0.5, 0.0, 0.0, 0.5])
+    if reset:
+        outcome = 0
+        rng.random()  # Measuring the reset pair still consumes one draw.
+    assert classical.extra["after"][1] == rng.random()
+    assert classical.clbits == [outcome // 2, outcome % 2]
+    np.testing.assert_allclose(result.get_statevector(), np.eye(4)[outcome])
+
+
 def test_shared_map_resolves_device_specific_custom_implementations():
     implementations = MatrixImplementationMap()
     implementations.add(Prepare, PrepareImplementation(), device_operands=(0,))

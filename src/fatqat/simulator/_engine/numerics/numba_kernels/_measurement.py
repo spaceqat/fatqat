@@ -387,20 +387,23 @@ def _dm_reset_kernel(
 # --- Runtime-facing measurement functions ---
 
 
-def _project_statevector(
+def _measure_statevector(
     state: np.ndarray,
-    index: int,
     indices: Sequence[int],
     dims: Sequence[int],
+    rng: np.random.Generator,
     *,
+    inplace: bool = False,
     reset: bool = False,
-) -> np.ndarray:
+) -> tuple[np.ndarray, int]:
+    """Collapse a private ket in place or copy borrowed storage first."""
     strides, measured_dims = _build_measurement_layout(dims, indices)
-    out = np.array(state, dtype=np.complex128, order="C", copy=True)
-    _project_statevector_strided(
-        out, strides, measured_dims, index, reset=reset, start=0, stop=out.size
-    )
-    return out
+    if not inplace:
+        state = np.array(state, dtype=np.complex128, order="C", copy=True)
+    # Pass the same scalar as compiled trajectories. Crossing the JIT boundary
+    # with a Generator on every draw is costly for small states.
+    index, _ = _collapse_statevector(state, strides, measured_dims, rng.random(), reset)
+    return state, index
 
 
 def _project_density_matrix(
@@ -426,14 +429,15 @@ def _reset_statevector(
     indices: Sequence[int],
     dims: Sequence[int],
     rng: np.random.Generator,
+    *,
+    inplace: bool = False,
 ) -> np.ndarray:
     """Reset one sampled branch using the fused Numba projection/shift kernel."""
     assert len(indices) >= 1, "reset_subsystems requires at least one index"
-    # Release the CDF before allocating the caller's independent result.
-    index = _searchsorted_right(
-        _sv_cdf(np.ascontiguousarray(state)), float(rng.random())
+    state, _ = _measure_statevector(
+        state, indices, dims, rng, inplace=inplace, reset=True
     )
-    return _project_statevector(state, index, indices, dims, reset=True)
+    return state
 
 
 def _reset_density_matrix(
