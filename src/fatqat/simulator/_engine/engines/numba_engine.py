@@ -279,6 +279,7 @@ class NumbaSVEngine(_NdarrayEngine):
                 max_dim=8,
                 structure_aware=True,
                 min_size_to_widen_dense=2**21,
+                max_parity_dim=32,
             ),
         ),
         supports_process_shots=True,

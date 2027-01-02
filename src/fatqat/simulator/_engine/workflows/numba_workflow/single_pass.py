@@ -44,10 +44,6 @@ from .trajectories import (
     _start_template,
 )
 
-# A parity phase assigns its two values to the equal and unequal bit pairs
-# of a new two-qubit diagonal. Positive strides scale an existing gate.
-_PARITY_PHASE = -1
-
 
 class _SVBatch(NamedTuple):
     """A packed plan plus the parametric gates the kernel fills per entry.
@@ -64,7 +60,9 @@ class _SVBatch(NamedTuple):
     column: np.ndarray  # (gates, 3) value-table column per field, -1 if constant
     constant: np.ndarray  # (gates, 3) value of each constant field
     levels: np.ndarray  # (gates, 2) subspace levels, (0, 1) otherwise
-    phase_stride: np.ndarray  # 0 for ordinary formulas, qubit stride or _PARITY_PHASE
+    # Zero binds a matrix, a physical stride scales an earlier gate's rows,
+    # and a negative local bit mask selects a pair for a parity phase.
+    phase_operand: np.ndarray
     values: np.ndarray  # (entries, columns) parameter values, float64
     gate_workers: int | None  # None when the entry loop owns the pool
 
@@ -129,6 +127,20 @@ def _formula_inputs(
     return column, constant
 
 
+def _parity_operands(
+    plan: Sequence[ResolvedStep], group: Sequence[int]
+) -> tuple[tuple[int, ...], list[tuple[int, int]]]:
+    """Map each CX-RZ-CX phase to a pair of bits in the shared diagonal."""
+    pairs = [plan[i].target_indices for i in group[::3]]
+    targets = tuple(sorted({q for pair in pairs for q in pair}, reverse=True))
+    bits = {q: 1 << j for j, q in enumerate(reversed(targets))}
+    masks = [
+        (i, bits[control] | bits[target])
+        for i, (control, target) in zip(group[1::3], pairs, strict=True)
+    ]
+    return targets, masks
+
+
 def _pack_sv_batch(
     plan: Sequence[ResolvedStep],
     template: Sequence[ResolvedStep],
@@ -158,6 +170,22 @@ def _pack_sv_batch(
     def add_fixed_factor(matrix: np.ndarray) -> None:
         fixed.append(matrix)
         rows.append((gate, -len(fixed), (-1,) * 3, (0.0,) * 3, (0, 1), 0))
+
+    def add_formula(index: int, operand: int) -> None:
+        step = plan[index]
+        assert isinstance(step, ApplyParametricMatrixStep)
+        formula, fields = _FORMULAS[template[index].kernel_key]
+        column, constant = _formula_inputs(step, fields, columns, tables)
+        levels = getattr(step.operation, "subspace", (0, 1))
+        slot = gate - 1 if operand > 0 else gate
+        rows.append((slot, formula, column, constant, levels, operand))
+
+    @cache
+    def parity_slot(targets: tuple[int, ...]) -> ApplyMatrixStep:
+        return ApplyMatrixStep(
+            matrix=np.eye(1 << len(targets), dtype=complex),
+            target_indices=targets,
+        )
 
     groups = blocks if blocks is not None else ((i,) for i in range(len(plan)))
     for group in groups:
@@ -192,17 +220,16 @@ def _pack_sv_batch(
                 add_fixed_factor(product.matrix)
                 group = group[end:]
             elif plan[first].kernel_key is BuiltinKernelKey.CX:
-                # A CX pair restores the input bits. Keep the phase on their XOR.
-                assert len(group) == 3
-                stride = _PARITY_PHASE
-                packed_step = ApplyMatrixStep(
-                    matrix=np.eye(4, dtype=complex),
-                    target_indices=packed_step.target_indices,
-                )
+                targets, masks = _parity_operands(plan, group)
+                for i, mask in masks:
+                    add_formula(i, -mask)
+                packed.append(parity_slot(targets))
+                gate += 1
+                continue
         for i in group:
             step = plan[i]
             if not isinstance(step, ApplyParametricMatrixStep):
-                if len(group) > 1 and stride != _PARITY_PHASE:
+                if len(group) > 1:
                     # A fixed dense factor supplies a slot that stays valid
                     # even when the other factors are all diagonal.
                     assert isinstance(step, ApplyMatrixStep)
@@ -213,11 +240,7 @@ def _pack_sv_batch(
             # A diagonal placeholder is valid only if all factors are diagonal.
             if i != first and _KERNEL_SPECS[key] == _DENSE:
                 packed_step = template[i]
-            formula, fields = _FORMULAS[key]
-            column, constant = _formula_inputs(step, fields, columns, tables)
-            levels = getattr(step.operation, "subspace", (0, 1))
-            slot = gate - 1 if stride > 0 else gate
-            rows.append((slot, formula, column, constant, levels, stride))
+            add_formula(i, stride)
         if stride > 0:
             continue
         packed.append(packed_step)
@@ -237,7 +260,7 @@ def _pack_sv_batch(
         column=np.array([row[2] for row in rows], dtype=np.int64).reshape(-1, 3),
         constant=np.array([row[3] for row in rows], dtype=np.float64).reshape(-1, 3),
         levels=np.array([row[4] for row in rows], dtype=np.int64).reshape(-1, 2),
-        phase_stride=np.array([row[5] for row in rows], dtype=np.int64),
+        phase_operand=np.array([row[5] for row in rows], dtype=np.int64),
         values=(
             np.column_stack([np.asarray(t, dtype=np.float64) for t in tables])
             if tables
@@ -292,7 +315,7 @@ def _evolve_sv_batch(
         batch.column,
         batch.constant,
         batch.levels,
-        batch.phase_stride,
+        batch.phase_operand,
         values,
         start,
         state_size,
@@ -328,7 +351,7 @@ def _run_sv_batch(
     pg_column,
     pg_constant,
     pg_levels,
-    pg_stride,
+    pg_phase_operand,
     values,  # (entries, columns) parameter values of these entries
     start,  # custom-state template; empty when a basis state is requested
     state_size,
@@ -353,7 +376,7 @@ def _run_sv_batch(
     private_size = 0
     for p in range(pg_gate.size):
         gate = pg_gate[p]
-        if not pg_stride[p] and private_ptr[gate] < 0:
+        if not pg_phase_operand[p] and private_ptr[gate] < 0:
             private_ptr[gate] = private_size
             private_size += ap_dim[gate] ** 2
     states = (
@@ -371,9 +394,11 @@ def _run_sv_batch(
             d = ap_dim[gate]
             first = private_ptr[gate]
             compose = p > 0 and pg_gate[p - 1] == gate
-            stride = pg_stride[p]
-            matrix = factor if stride else matrices[first : first + d * d].reshape(d, d)
-            output = factor if compose or stride else matrix
+            operand = pg_phase_operand[p]
+            matrix = (
+                factor if operand else matrices[first : first + d * d].reshape(d, d)
+            )
+            output = factor if compose or operand else matrix
             if pg_formula[p] < 0:
                 output[:, :] = pg_fixed[-pg_formula[p] - 1]
             else:
@@ -391,15 +416,18 @@ def _run_sv_batch(
                     pg_levels[p, 1],
                     output,
                 )
-            if stride == _PARITY_PHASE:
+            if operand < 0:
                 offset = ap_off_ptr[gate]
-                gate_values[offset] = gate_values[offset + 3] = factor[0, 0]
-                gate_values[offset + 1] = gate_values[offset + 2] = factor[1, 1]
+                mask = -operand
+                for r in range(d):
+                    pair = r & mask
+                    digit = int(pair not in (0, mask))
+                    gate_values[offset + r] *= factor[digit, digit]
                 continue
-            if stride:
+            if operand:
                 offset = ap_off_ptr[gate]
                 for r in range(offset, offset + d):
-                    digit = (off_flat[r] // stride) % 2
+                    digit = (off_flat[r] // operand) % 2
                     gate_values[r] *= factor[digit, digit]
                 continue
             if compose:

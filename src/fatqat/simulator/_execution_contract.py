@@ -184,7 +184,7 @@ class _GateFusionLimits:
             sharing a product. Deferred sampling counts as one evolution.
             For a varying gate of local dimension greater than two paired
             with a channel, only the physical dimension counts.
-        max_dim: Largest local Hilbert dimension of a merged target set.
+        max_dim: Largest local dimension of an ordinary matrix product.
         structure_aware: A dense block can absorb diagonal or permutation
             gates on the same targets. Once it can no longer widen, it can
             also absorb them on a subset of its targets.
@@ -197,6 +197,8 @@ class _GateFusionLimits:
         min_size_dense_qutrit_channel: Optional physical size threshold for
             pairing a varying dense qutrit gate with a channel. Defaults to
             the ordinary gate threshold.
+        max_parity_dim: Maximum diagonal length for a group of CX–phase–CX
+            triples in a compiled sweep. One triple uses four entries.
     """
 
     min_size: int
@@ -205,6 +207,7 @@ class _GateFusionLimits:
     cost_by_dim: tuple[tuple[int, float], ...] | None = None
     min_size_to_widen_dense: int = 0
     min_size_dense_qutrit_channel: int | None = None
+    max_parity_dim: int = 4
 
 
 @dataclass(frozen=True, slots=True)
