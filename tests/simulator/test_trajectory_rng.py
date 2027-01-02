@@ -22,6 +22,30 @@ def test_trajectory_draws_match_spawned_generators(seed):
     np.testing.assert_array_equal(_trajectory_uniforms(seed, shots, draws), expected)
 
 
+def test_seeded_measurement_of_a_wide_sparse_state():
+    program = fq.Program(18, 3)
+    program.measure((0, 8, 17), (0, 1, 2))
+    program.add(ops.Reset, 0)
+    # Neighboring inputs, a long zero interval and a final isolated amplitude.
+    state = np.zeros(1 << 18, dtype=complex)
+    state[[0, 511, 512, (1 << 17) + 7]] = 0.5
+
+    def counts(runtime):
+        return (
+            Simulator("SV", runtime=runtime)
+            .run(
+                program,
+                initial_state=state,
+                shots=16,
+                execution_config={"seed": 11, "max_workers": 1},
+            )
+            .result()
+            .get_counts()
+        )
+
+    assert counts("numba") == counts("numpy")
+
+
 def test_seeded_damping_after_conditional_reset():
     program = fq.Program(3, 5)
     # Move off the all-zero basis before creating a superposition.

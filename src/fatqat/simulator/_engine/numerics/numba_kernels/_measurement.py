@@ -54,18 +54,23 @@ def _inverse_cdf_pick(
 
 
 @njit(cache=True)
-def _cdf_inplace(
+def _accumulate_cdf(
     weights: np.ndarray, total: float
-) -> np.ndarray:  # pragma: no cover - compiled by Numba
-    """Turn a fresh weights buffer into a reusable cumulative distribution.
-
-    Preserve both divisions for seeded sampling. Normalize each probability
-    before accumulating, then normalize the CDF by its final value.
-    """
+) -> float:  # pragma: no cover - compiled by Numba
+    """Normalize before summing and return the final CDF normalization."""
     running = 0.0
     for i in range(weights.size):
         running += weights[i] / total
         weights[i] = running
+    return running
+
+
+@njit(cache=True)
+def _cdf_inplace(
+    weights: np.ndarray, total: float
+) -> np.ndarray:  # pragma: no cover - compiled by Numba
+    """Apply both divisions once for a reusable sampling distribution."""
+    running = _accumulate_cdf(weights, total)
     for i in range(weights.size):
         weights[i] /= running
     return weights
@@ -73,18 +78,14 @@ def _cdf_inplace(
 
 @njit(cache=True)
 def _searchsorted_right(
-    cdf: np.ndarray, u: float
+    cdf: np.ndarray, u: float, total: float = 1.0
 ) -> int:  # pragma: no cover - compiled by Numba
-    """Index of the first ``cdf`` entry strictly greater than ``u``.
-
-    Equivalent to ``cdf.searchsorted(u, side="right")`` for a non-decreasing
-    ``cdf`` - the inverse-CDF step of categorical sampling.
-    """
+    """Index of the first normalized CDF entry strictly greater than ``u``."""
     lo = 0
     hi = cdf.shape[0]
     while lo < hi:
         mid = (lo + hi) // 2
-        if cdf[mid] <= u:
+        if cdf[mid] / total <= u:
             lo = mid + 1
         else:
             hi = mid
@@ -124,6 +125,64 @@ def _sv_cdf(
         probabilities[i] = magnitude * magnitude
         total += probabilities[i]
     return _cdf_inplace(probabilities, total)
+
+
+# A full CDF saves a second read of the amplitudes. Beyond 1 MiB per shot
+# concurrent readers benefit from storing only the ends of small blocks.
+_DIRECT_CDF_LIMIT = 1 << 17
+_CDF_BLOCK = 512
+
+
+@njit(cache=True, inline="always")
+def _sum_sv_weights(
+    state, running, divisor, weights=None
+) -> float:  # pragma: no cover - compiled by Numba
+    """Continue the flat sum, optionally retaining each weight."""
+    previous = 0j
+    weight = 0.0
+    for i in range(state.size):
+        value = state[i]
+        if value != previous:
+            previous = value
+            magnitude = abs(value)
+            weight = magnitude * magnitude / divisor
+        if weights is not None:
+            weights[i] = weight
+        running += weight
+    return running
+
+
+@njit(cache=True)
+def _draw_sv_index(
+    state: np.ndarray, u: float
+) -> int:  # pragma: no cover - compiled by Numba
+    """Sample once, preserving both normalization steps at CDF boundaries."""
+    if state.size <= _DIRECT_CDF_LIMIT:
+        cdf = np.empty(state.size, dtype=np.float64)
+        total = _sum_sv_weights(state, 0.0, 1.0, cdf)
+        scale = _accumulate_cdf(cdf, total)
+        return _searchsorted_right(cdf, u, scale)
+
+    # Carry the running sum across blocks without regrouping additions.
+    total = _sum_sv_weights(state, 0.0, 1.0)
+    blocks = (state.size + _CDF_BLOCK - 1) // _CDF_BLOCK
+    cdf = np.empty(blocks, dtype=np.float64)
+    scale = 0.0
+    for i in range(blocks):
+        start = i * _CDF_BLOCK
+        scale = _sum_sv_weights(state[start : start + _CDF_BLOCK], scale, total)
+        cdf[i] = scale
+
+    # Replay only the selected block from the preceding exact partial sum.
+    block = _searchsorted_right(cdf, u, scale)
+    running = cdf[block - 1] if block else 0.0
+    start = block * _CDF_BLOCK
+    for i in range(start, min(start + _CDF_BLOCK, state.size)):
+        magnitude = abs(state[i])
+        running += magnitude * magnitude / total
+        if running / scale > u:
+            return i
+    return state.size - 1
 
 
 def _consume_sv_cdf(state: np.ndarray) -> np.ndarray:
@@ -224,7 +283,7 @@ def _collapse_statevector(
     # A fixed digit still needs nonzero probability mass. Preserve the
     # sampler's handling of an empty or underflowed distribution.
     if not fixed or abs(state[start]) ** 2 == 0.0:
-        index += _searchsorted_right(_sv_cdf(state[start:stop]), u)
+        index += _draw_sv_index(state[start:stop], u)
     return index, _project_statevector_strided(
         state, strides, dims, index, reset, start, stop
     )
