@@ -23,13 +23,17 @@ def test_trajectory_draws_match_spawned_generators(seed):
 
 
 def test_seeded_damping_after_conditional_reset():
-    program = fq.Program(3, 4)
+    program = fq.Program(3, 5)
+    # Move off the all-zero basis before creating a superposition.
+    program.add(ops.X, 2)
+    program.add(ops.CX, (2, 1))
     program.add(ops.H, 0)
     program.measure(0, 0)
+    program.measure(0, 1)  # A known outcome still consumes its draw.
     program.add(ops.Reset, 0, condition=(0, 1))
     for target, angle in enumerate((0.5, 1.1, 2.0)):
         program.add(ops.RY(angle), target)
-    program.measure((0, 1, 2), (1, 2, 3))
+    program.measure((0, 1, 2), (2, 3, 4))
     noise = fq.NoiseModel()
     noise.add(fq.noise.AmplitudeDamping(p=0.5), operation=ops.RY)
 

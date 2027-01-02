@@ -698,6 +698,32 @@ def _apply_resolved_range(
 
 
 @njit(cache=True)
+def _apply_occupied_coset(
+    state, code, matrix, columns, values, offsets, strides, dims, index
+) -> tuple[int, int]:  # pragma: no cover - compiled by Numba
+    """Apply a gate when only one basis amplitude can be nonzero."""
+    # Invert _spread_base on the complement digits of the occupied index.
+    base = coset = 0
+    for k in range(dims.size - 1, -1, -1):
+        digit = (index // strides[k]) % dims[k]
+        base += digit * strides[k]
+        coset = coset * dims[k] + digit
+    _apply_resolved_range(
+        state, code, matrix, columns, values, offsets, strides, dims, coset, coset + 1
+    )
+    # Even a matrix with one nonzero per row can duplicate a column.
+    lo, hi = state.size, 0
+    for offset in offsets:
+        i = base + offset
+        if state[i] != 0j:
+            lo = min(lo, i)
+            hi = max(hi, i + 1)
+    if hi:
+        return lo, hi
+    return 0, state.size
+
+
+@njit(cache=True)
 def _apply_resolved_serial(
     state,
     code,

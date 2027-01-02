@@ -460,6 +460,7 @@ def _run_sv_batch(
                 _apply_matrix_step(
                     state,
                     gate,
+                    None,
                     private_ptr if private else ap_mat_ptr,
                     ap_dim,
                     ap_off_ptr,

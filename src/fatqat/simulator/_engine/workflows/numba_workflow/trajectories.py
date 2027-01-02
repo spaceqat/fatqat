@@ -34,18 +34,14 @@ from ...._execution_contract import (
 from ...numerics.numba_kernels._apply import (
     _DENSE,
     _PERMUTATION,
+    _apply_occupied_coset,
     _apply_resolved_parallel,
     _apply_resolved_range,
     _reorder_permutation,
     _run_walk_order,
 )
 from ...numerics.numba_kernels._channel import _apply_channel_step, _kraus_stack
-from ...numerics.numba_kernels._measurement import (
-    _searchsorted_right,
-    _sv_cdf,
-    _project_statevector_strided,
-    _sv_reset_kernel,
-)
+from ...numerics.numba_kernels._measurement import _collapse_statevector
 from ...state import (
     EvolutionState,
     NumbaClassicalState,
@@ -620,6 +616,7 @@ def _execute_sv_trajectories(
     if occupied is not None:
         occupied_start[:] = False
         occupied_start[list(occupied)] = True
+
     return _run_sv_trajectories(
         *compiled.plan_arrays,
         start,
@@ -661,6 +658,7 @@ def _condition_matches(
 def _apply_matrix_step(
     state,
     a,
+    bounds,
     ap_mat_ptr,
     ap_dim,
     ap_off_ptr,
@@ -675,8 +673,8 @@ def _apply_matrix_step(
     comp_dim_flat,
     size,
     gate_workers=None,
-) -> None:  # pragma: no cover - compiled by Numba
-    """Apply compiled gate ``a`` to ``state`` in place.
+) -> tuple[int, int]:  # pragma: no cover - compiled by Numba
+    """Apply gate ``a`` in place and return bounds on the populated interval.
 
     Structure (``ap_code``/columns/values) was resolved when the plan was
     compiled - by declared kernel key or one content scan - so no per-shot
@@ -696,6 +694,10 @@ def _apply_matrix_step(
     code = ap_code[a]
     strides = comp_stride_flat[comp_start:comp_end]
     dims = comp_dim_flat[comp_start:comp_end]
+    if bounds is not None and bounds[1] == bounds[0] + 1:
+        return _apply_occupied_coset(
+            state, code, matrix, columns, values, offsets, strides, dims, bounds[0]
+        )
     cosets = size // d
     if gate_workers is None or cosets <= 1:
         _apply_resolved_range(
@@ -714,6 +716,7 @@ def _apply_matrix_step(
             cosets,
             min(cosets, gate_workers),
         )
+    return 0, size
 
 
 @njit(cache=True)
@@ -732,6 +735,7 @@ def _measure_step(
     me_target,
     uniforms,
     draw,
+    bounds,
 ):  # pragma: no cover - compiled by Numba
     """Collapse the measured subsystems, write their reported digits to ``clbits``.
 
@@ -747,15 +751,19 @@ def _measure_step(
     The collapse covers the whole group even when some sites are empty. An
     empty site then reports the erasure digit and draws no confusion uniform.
 
-    Returns the projected state and the advanced cursor.
+    Return the updated state bounds and the advanced draw cursor.
     """
     start = me_ptr[m]
     length = me_len[m]
-    index = _searchsorted_right(_sv_cdf(state), uniforms[draw])
-    draw += 1
-    state = _project_statevector_strided(
-        state, me_stride[start : start + length], me_dim[start : start + length], index
+    index, bounds = _collapse_statevector(
+        state,
+        me_stride[start : start + length],
+        me_dim[start : start + length],
+        uniforms[draw],
+        reset=False,
+        bounds=bounds,
     )
+    draw += 1
     for j in range(length):
         if not occupied[me_target[start + j]]:
             clbits[me_classical[start + j]] = ERASURE_DIGIT
@@ -768,19 +776,25 @@ def _measure_step(
             )
             draw += 1
         clbits[me_classical[start + j]] = digit
-    return state, draw
+    return draw, bounds
 
 
 @njit(cache=True)
 def _reset_step(
-    state, r, rs_ptr, rs_len, rs_stride, rs_dim, u
-) -> np.ndarray:  # pragma: no cover - compiled by Numba
+    state, r, rs_ptr, rs_len, rs_stride, rs_dim, u, bounds
+) -> tuple[int, int]:  # pragma: no cover - compiled by Numba
     """Collapse the reset subsystems, then shift each measured branch to |0>."""
     start = rs_ptr[r]
     length = rs_len[r]
-    return _sv_reset_kernel(
-        state, rs_stride[start : start + length], rs_dim[start : start + length], u
+    _, bounds = _collapse_statevector(
+        state,
+        rs_stride[start : start + length],
+        rs_dim[start : start + length],
+        u,
+        reset=True,
+        bounds=bounds,
     )
+    return bounds
 
 
 @njit(cache=True)
@@ -801,7 +815,7 @@ def _loss_step(
 
     Each occupied target takes one draw and is lost when it falls below ``p``.
     A lost target is marked empty and reset to ``|0>`` with the next draw,
-    before the following target is sampled. Returns the state and cursor.
+    before the following target is sampled. Returns the advanced cursor.
     """
     start = cr_ptr[k]
     for i in range(start, start + cr_len[k]):
@@ -812,11 +826,15 @@ def _loss_step(
         draw += 1
         if lost:
             occupied[q] = False
-            state = _sv_reset_kernel(
-                state, cr_stride[i : i + 1], cr_dim[i : i + 1], uniforms[draw]
+            _collapse_statevector(
+                state,
+                cr_stride[i : i + 1],
+                cr_dim[i : i + 1],
+                uniforms[draw],
+                reset=True,
             )
             draw += 1
-    return state, draw
+    return draw
 
 
 @njit(cache=True)
@@ -835,8 +853,7 @@ def _put_step(
     """Load each empty target of carrier step ``k`` in order.
 
     A loaded target is marked occupied and reset to ``|0>`` with one draw;
-    an occupied target is unchanged and draws nothing. Returns the state and
-    cursor.
+    an occupied target is unchanged and draws nothing. Returns the advanced cursor.
     """
     start = cr_ptr[k]
     for i in range(start, start + cr_len[k]):
@@ -844,11 +861,11 @@ def _put_step(
         if occupied[q]:
             continue
         occupied[q] = True
-        state = _sv_reset_kernel(
-            state, cr_stride[i : i + 1], cr_dim[i : i + 1], uniforms[draw]
+        _collapse_statevector(
+            state, cr_stride[i : i + 1], cr_dim[i : i + 1], uniforms[draw], reset=True
         )
         draw += 1
-    return state, draw
+    return draw
 
 
 def _start_template(
@@ -870,23 +887,13 @@ def _start_template(
 
 
 @njit(cache=True, inline="always")
-def _initialize_shot_state(
-    start, state_size, custom_start, start_index, n_clbits, clbits_start, occupied_start
-):
-    """Allocate one shot's quantum and classical buffers without sharing them."""
+def _initial_ket(start, state_size, custom_start, start_index):
+    """Build a private ket from a read-only template or a basis index."""
     if custom_start:
-        # A supplied template must survive unchanged to seed every trajectory.
-        quantum = start.copy()
-    else:
-        # Construct the basis state directly, without an O(D) template to copy.
-        quantum = np.zeros(state_size, dtype=np.complex128)
-        quantum[start_index] = 1.0 + 0.0j
-    clbits = (
-        clbits_start.copy() if clbits_start.size else np.zeros(n_clbits, dtype=np.int64)
-    )
-    return NumbaEvolutionState(
-        quantum, NumbaClassicalState(clbits, occupied_start.copy())
-    )
+        return start.copy()
+    quantum = np.zeros(state_size, dtype=np.complex128)
+    quantum[start_index] = 1.0 + 0.0j
+    return quantum
 
 
 @njit(cache=True, parallel=True)
@@ -982,18 +989,37 @@ def _run_sv_trajectories(
     independent, so the result is deterministic regardless of thread scheduling.
     """
     num_steps = step_kind.shape[0]
+    gates = (
+        ap_mat_ptr,
+        ap_dim,
+        ap_off_ptr,
+        ap_comp_ptr,
+        ap_comp_len,
+        ap_code,
+        mat_flat,
+        off_flat,
+        col_flat,
+        val_flat,
+        comp_stride_flat,
+        comp_dim_flat,
+        state_size,
+    )
     results = np.zeros((shots, n_clbits), dtype=np.int64)
+    # Numba may hoist the basis allocation even when every shot copies a
+    # prepared start. In that case the unused allocation must be empty.
+    basis_size = 0 if custom_start else state_size
     for shot in prange(shots):  # pylint: disable=not-an-iterable
-        evolution = _initialize_shot_state(
-            start,
-            state_size,
-            custom_start,
-            start_index,
-            n_clbits,
-            clbits_start,
-            occupied_start,
+        clbits = (
+            clbits_start.copy()
+            if clbits_start.size
+            else np.zeros(n_clbits, dtype=np.int64)
+        )
+        evolution = NumbaEvolutionState(
+            _initial_ket(start, basis_size, custom_start, start_index),
+            NumbaClassicalState(clbits, occupied_start.copy()),
         )
         draw = shot * max_draws
+        bounds = (0, state_size) if custom_start else (start_index, start_index + 1)
 
         for st in range(num_steps):
             kind = step_kind[st]
@@ -1005,7 +1031,7 @@ def _run_sv_trajectories(
                 step_cond_len[st],
             )
             if kind == 1:  # measurement (unconditional)
-                quantum, draw = _measure_step(
+                draw, bounds = _measure_step(
                     evolution.quantum,
                     evolution.classical.clbits,
                     step_data[st],
@@ -1020,12 +1046,16 @@ def _run_sv_trajectories(
                     me_target,
                     uniforms,
                     draw,
+                    bounds,
                 )
-                evolution = NumbaEvolutionState(quantum, evolution.classical)
-            elif not passes:
                 continue
-            elif kind == 4:  # carrier loss
-                quantum, draw = _loss_step(
+            if not passes:
+                continue
+            if kind not in (0, 2):
+                # A channel, loss or Put can change the populated interval.
+                bounds = (0, state_size)
+            if kind == 4:  # carrier loss
+                draw = _loss_step(
                     evolution.quantum,
                     evolution.classical.occupied,
                     step_data[st],
@@ -1038,9 +1068,8 @@ def _run_sv_trajectories(
                     uniforms,
                     draw,
                 )
-                evolution = NumbaEvolutionState(quantum, evolution.classical)
             elif kind == 5:  # Put
-                quantum, draw = _put_step(
+                draw = _put_step(
                     evolution.quantum,
                     evolution.classical.occupied,
                     step_data[st],
@@ -1052,7 +1081,6 @@ def _run_sv_trajectories(
                     uniforms,
                     draw,
                 )
-                evolution = NumbaEvolutionState(quantum, evolution.classical)
             elif not _targets_present(
                 evolution.classical.occupied,
                 guard_target,
@@ -1061,25 +1089,11 @@ def _run_sv_trajectories(
             ):
                 continue
             elif kind == 0:  # gate
-                _apply_matrix_step(
-                    evolution.quantum,
-                    step_data[st],
-                    ap_mat_ptr,
-                    ap_dim,
-                    ap_off_ptr,
-                    ap_comp_ptr,
-                    ap_comp_len,
-                    ap_code,
-                    mat_flat,
-                    off_flat,
-                    col_flat,
-                    val_flat,
-                    comp_stride_flat,
-                    comp_dim_flat,
-                    state_size,
+                bounds = _apply_matrix_step(
+                    evolution.quantum, step_data[st], bounds, *gates
                 )
             elif kind == 2:  # reset
-                quantum = _reset_step(
+                bounds = _reset_step(
                     evolution.quantum,
                     step_data[st],
                     rs_ptr,
@@ -1087,8 +1101,8 @@ def _run_sv_trajectories(
                     rs_stride,
                     rs_dim,
                     uniforms[draw],
+                    bounds,
                 )
-                evolution = NumbaEvolutionState(quantum, evolution.classical)
                 draw += 1
             elif kind == 3:  # channel noise (applied in place)
                 _apply_channel_step(
