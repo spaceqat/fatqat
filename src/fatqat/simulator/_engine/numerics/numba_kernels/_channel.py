@@ -23,12 +23,8 @@ from ._apply_matrix_to_state import (
 )
 
 from ._measurement import _inverse_cdf_pick
-from ._apply import (
-    _advance_base,
-    _apply_resolved_range,
-    _classify_matrix,
-    _spread_base,
-)
+from ._apply import _apply_resolved_range, _classify_matrix
+from ._layouts import _advance_base, _spread_base
 
 if TYPE_CHECKING:
     from ._matrix_cache import _SuperoperatorCache

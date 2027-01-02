@@ -8,8 +8,7 @@ from math import sqrt
 import numpy as np
 from numba import njit
 
-from ._apply import _spread_base
-from ._layouts import _build_apply_layout, _build_measurement_layout
+from ._layouts import _build_apply_layout, _build_measurement_layout, _spread_base
 
 # --- shared sampling ---
 
