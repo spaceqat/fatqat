@@ -328,63 +328,44 @@ class IdentityImplementation(CustomOperationImplementation):
         return state
 
 
-class RecordDraw(CustomOperationImplementation):
+class RecordShot(CustomOperationImplementation):
     @staticmethod
     def execute(operation, state, context):
-        state.classical.extra["draw"] = context.rng.random()
+        state.classical.extra[operation.tag] = (state.quantum, context.rng.random())
         return state
 
 
 @pytest.mark.parametrize("runtime", ["numpy", "numba"])
-def test_grouped_measurement_consumes_one_draw_before_a_custom_operation(runtime):
-    program = fq.Program(2, 2)
-    program.measure((0, 1), (0, 1))
-    program.add(Counter(), ())
-    simulator = simulator_for(Counter, RecordDraw(), runtime)
+@pytest.mark.parametrize("reset", [False, True])
+def test_grouped_collapse_preserves_retained_state_and_draw_order(runtime, reset):
     bell = np.array([1, 0, 0, 1], dtype=complex) / np.sqrt(2)
+    program = fq.Program(2, 2)
+    program.add(Tagged("before"), 0)
+    if reset:
+        program.add(ops.Reset, (0, 1))
+    program.measure((0, 1), (0, 1))
+    program.add(Tagged("after"), 0)
+    simulator = simulator_for(Tagged, RecordShot(), runtime)
     result = simulator.run(
         program,
         initial_state=bell,
         shots=1,
         execution_config={"seed": 11},
-        result_config={"final_classical_state": True},
-    ).result()
-
-    rng = np.random.default_rng(np.random.SeedSequence(11).spawn(1)[0])
-    outcome = rng.choice(4, p=[0.5, 0.0, 0.0, 0.5])
-    classical = result.get_classical_state()
-    assert classical.clbits == [outcome // 2, outcome % 2]
-    assert classical.extra["draw"] == rng.random()
-
-
-class SaveKet(CustomOperationImplementation):
-    @staticmethod
-    def execute(operation, state, context):
-        state.classical.extra["before"] = state.quantum
-        return state
-
-
-@pytest.mark.parametrize("reset", [False, True])
-def test_numba_collapse_preserves_a_ket_retained_by_a_custom_step(reset):
-    program = fq.Program(1, 1)
-    program.add(ops.H, 0)
-    program.add(Counter(), ())
-    if reset:
-        program.add(ops.Reset, 0)
-    program.measure(0, 0)
-    simulator = simulator_for(Counter, SaveKet(), "numba")
-    result = simulator.run(
-        program,
-        shots=1,
-        execution_config={"seed": 7},
         result_config={"final_classical_state": True, "final_state": True},
     ).result()
 
     classical = result.get_classical_state()
-    np.testing.assert_allclose(classical.extra["before"], np.ones(2) / np.sqrt(2))
+    before, first_draw = classical.extra["before"]
+    np.testing.assert_allclose(before, bell)
+    rng = np.random.default_rng(np.random.SeedSequence(11).spawn(1)[0])
+    assert first_draw == rng.random()
+    outcome = rng.choice(4, p=[0.5, 0.0, 0.0, 0.5])
     if reset:
-        assert classical.clbits == [0]
-    np.testing.assert_allclose(result.get_statevector(), np.eye(2)[classical.clbits[0]])
+        outcome = 0
+        rng.random()  # Measuring the reset pair still consumes one draw.
+    assert classical.extra["after"][1] == rng.random()
+    assert classical.clbits == [outcome // 2, outcome % 2]
+    np.testing.assert_allclose(result.get_statevector(), np.eye(4)[outcome])
 
 
 def test_shared_map_resolves_device_specific_custom_implementations():

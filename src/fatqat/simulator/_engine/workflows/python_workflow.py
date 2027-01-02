@@ -33,16 +33,11 @@ from ._reporting import _reported_digits, _terminal_counts
 
 @dataclass(frozen=True, slots=True)
 class _MeasurementKernels(Generic[QuantumDataT]):
-    """Runtime functions shared across evolutions, with no engine or state binding.
+    """Runtime functions for single collapse and repeated sampling.
 
-    A collapse consumes the shot's stream and returns updated native storage
-    and one index encoding the measured digits. Only those digits are defined.
-    Repeated sampling can prepare a distribution once, optionally consuming
-    disposable storage. Compiled workflows call their kernels directly.
-
-    Sampled outcomes are flat little-endian basis indices unless ``levels`` is
-    given: then they are the representation's own indices, and ``levels``
-    returns the measured subsystems' levels, one row per outcome.
+    Collapse returns updated storage and an index valid only for the measured
+    digits. Indices use little-endian basis order unless ``levels`` decodes
+    the representation's own indices. Repeated draws share a distribution.
     """
 
     distribution: Callable[[QuantumDataT], np.ndarray]
@@ -138,11 +133,7 @@ def _measure(
     step: MeasurementStep,
     rng: np.random.Generator,
 ) -> tuple[int, ...]:
-    """Collapse one group and return its reported values in operand order.
-
-    Only the physical outcome affects the quantum state. The caller assigns
-    the reports to classical storage for later conditions and results.
-    """
+    """Collapse on the physical outcome and return reported values in operand order."""
     indices = step.measured_indices
     assert indices, "measurement requires at least one index"
     flat = _collapse(state, kernels, dims, indices, rng)

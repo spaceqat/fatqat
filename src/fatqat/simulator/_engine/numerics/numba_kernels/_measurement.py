@@ -396,11 +396,7 @@ def _measure_statevector(
     inplace: bool = False,
     reset: bool = False,
 ) -> tuple[np.ndarray, int]:
-    """Return the collapsed ket and an index encoding the measured digits.
-
-    Only a private shot buffer may be consumed. A custom operation can
-    return replacement storage that is shared or read-only.
-    """
+    """Collapse a private ket in place or copy borrowed storage first."""
     strides, measured_dims = _build_measurement_layout(dims, indices)
     if not inplace:
         state = np.array(state, dtype=np.complex128, order="C", copy=True)

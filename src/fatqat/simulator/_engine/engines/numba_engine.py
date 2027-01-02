@@ -18,7 +18,7 @@ Kronecker product preserves structure (see below).
 
 - `NumbaSVEngine` selects Numba gate, measurement, and reset functions
   and retains the channel matrix fallback (`_apply_unclassified_matrix`).
-  Reset uses direct digit shifts shared with the compiled trajectory path.
+  Measurement and reset share the compiled trajectory collapse kernel.
 - `NumbaDMEngine` selects Numba gate and measurement functions; channels
   share the gate superoperator application. It reuses the *same* coset-walk
   kernels as the statevector path by viewing ``rho`` (shape ``(size, size)``) as a flat
@@ -67,11 +67,6 @@ inner kernels use one Numba thread unless the compiled shot loop owns the outer
 pool. Process-backed replay uses a one-thread child policy, so process and Numba
 thread pools never nest. The compiled multi-shot path is independent of the
 optional fusion rewrite.
-
-Statevector measurement and reset share one physical collapse kernel.
-Python sequencing supplies the shot's generator, including draws interleaved
-with custom operations. Compiled trajectories consume ordered uniforms from
-each shot's private stream. No generator is shared across parallel shots.
 
 Numba compiles kernels lazily on first call. This module is never imported from
 ``fatqat.simulator._engine``'s ``__init__``; import it explicitly.
