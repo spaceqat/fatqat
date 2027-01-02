@@ -198,7 +198,7 @@ class NumpySVEngine(_NdarrayEngine):
             apply_channel=partial(
                 _apply_channel_statevector, routes=self._channel_routes
             ),
-            measurement=_MeasurementKernels(
+            measurement=_MeasurementKernels.from_projection(
                 _statevector_probabilities, _project_statevector, _sample_basis_indices
             ),
             reset=_reset_statevector,
@@ -265,7 +265,7 @@ class NumpyDMEngine(_NdarrayEngine):
             deferred_measurements=measurements,
             apply_matrix=_apply_matrix_density_matrix,
             apply_channel=_apply_channel_density_matrix,
-            measurement=_MeasurementKernels(
+            measurement=_MeasurementKernels.from_projection(
                 _density_matrix_probabilities,
                 _project_density_matrix,
                 _sample_basis_indices,
@@ -361,7 +361,7 @@ class NumpyFixedPhotonEngine(MatrixEngine[_FixedPhotonState]):
             deferred_measurements=measurements,
             apply_matrix=_apply_matrix_fixed_photon,
             apply_channel=None,
-            measurement=_MeasurementKernels(
+            measurement=_MeasurementKernels.from_projection(
                 _fixed_photon_probabilities,
                 _project_fixed_photon,
                 _sample_basis_indices,

@@ -30,20 +30,21 @@ def test_seeded_measurement_of_a_wide_sparse_state():
     state = np.zeros(1 << 18, dtype=complex)
     state[[0, 511, 512, (1 << 17) + 7]] = 0.5
 
-    def counts(runtime):
+    def counts(runtime, **config):
         return (
             Simulator("SV", runtime=runtime)
             .run(
                 program,
                 initial_state=state,
                 shots=16,
-                execution_config={"seed": 11, "max_workers": 1},
+                execution_config={"seed": 11, "max_workers": 1, **config},
             )
             .result()
             .get_counts()
         )
 
-    assert counts("numba") == counts("numpy")
+    expected = counts("numpy")
+    assert counts("numba") == counts("numba", shot_parallelism="serial") == expected
 
 
 def test_seeded_damping_after_conditional_reset():
@@ -61,9 +62,9 @@ def test_seeded_damping_after_conditional_reset():
     noise = fq.NoiseModel()
     noise.add(fq.noise.AmplitudeDamping(p=0.5), operation=ops.RY)
 
-    def counts(runtime, workers):
+    def counts(runtime, workers, **options):
         backend = Simulator("SV", runtime=runtime, noise=noise)
-        config = {"seed": 2**64 + 17, "max_workers": workers}
+        config = {"seed": 2**64 + 17, "max_workers": workers, **options}
         return (
             backend.run(program, shots=257, execution_config=config)
             .result()
@@ -74,3 +75,4 @@ def test_seeded_damping_after_conditional_reset():
     # damping branch applied at the wrong stride.
     expected = counts("numpy", 1)
     assert counts("numba", 1) == counts("numba", 2) == expected
+    assert counts("numba", 1, shot_parallelism="serial") == expected

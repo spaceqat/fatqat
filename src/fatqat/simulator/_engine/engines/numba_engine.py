@@ -68,12 +68,10 @@ pool. Process-backed replay uses a one-thread child policy, so process and Numba
 thread pools never nest. The compiled multi-shot path is independent of the
 optional fusion rewrite.
 
-The RNG draw stays in NumPy - a ``np.random.Generator`` cannot cross into
-nopython code - so uniforms are drawn with ``rng`` and the inverse-CDF search
-runs in Numba. This consumes the stream identically to ``rng.choice``, so
-counts stay reproducible per engine (float-summation differences from NumPy
-mean they are not bit-identical across engines - the documented contract,
-see `numpy_engine.py`).
+Statevector measurement and reset share one physical collapse kernel.
+Python sequencing supplies the shot's generator, including draws interleaved
+with custom operations. Compiled trajectories consume ordered uniforms from
+each shot's private stream. No generator is shared across parallel shots.
 
 Numba compiles kernels lazily on first call. This module is never imported from
 ``fatqat.simulator._engine``'s ``__init__``; import it explicitly.
@@ -109,6 +107,7 @@ from ...._backends.steps import (
     ApplyChannelStep,
     ApplyMatrixStep,
     ApplyParametricMatrixStep,
+    CustomOperationStep,
     MeasurementStep,
     ResetStep,
     ResolvedStep,
@@ -137,7 +136,7 @@ from ..numerics.numba_kernels._measurement import (
     _consume_sv_cdf,
     _sv_cdf,
     _dm_cdf,
-    _project_statevector,
+    _measure_statevector,
     _project_density_matrix,
     _sample_basis_indices,
     _reset_statevector,
@@ -416,11 +415,14 @@ class NumbaSVEngine(_NdarrayEngine):
         # Each execution owns its mapping, while unchanged numerical layouts
         # are reused across repeated runs and sweep rows.
         operator = self._state_field == "unitary"
-        targets = {
-            tuple(step.target_indices)
-            for step in plan
-            if isinstance(step, (ApplyMatrixStep, ApplyChannelStep))
-        }
+        targets = set()
+        inplace = True
+        for step in plan:
+            if isinstance(step, (ApplyMatrixStep, ApplyChannelStep)):
+                targets.add(tuple(step.target_indices))
+            elif isinstance(step, CustomOperationStep):
+                # A custom step can retain the ket or return borrowed storage.
+                inplace = False
         workers = _kernel_thread_workers(policy) if policy else _MAX_THREADS
         layouts = self._layout_cache.for_targets(
             self._dims,
@@ -454,12 +456,12 @@ class NumbaSVEngine(_NdarrayEngine):
                 if operator
                 else _MeasurementKernels(
                     _sv_cdf,
-                    _project_statevector,
+                    partial(_measure_statevector, inplace=inplace),
                     _sample_basis_indices,
                     consume_distribution=_consume_sv_cdf,
                 )
             ),
-            reset=None if operator else _reset_statevector,
+            reset=None if operator else partial(_reset_statevector, inplace=inplace),
         )
 
     def _retain_step_caches(self, plan: tuple[ResolvedStep, ...]) -> None:
@@ -845,7 +847,7 @@ class NumbaDMEngine(_NdarrayEngine):
             measurement=(
                 None
                 if operator
-                else _MeasurementKernels(
+                else _MeasurementKernels.from_projection(
                     _dm_cdf,
                     _project_density_matrix,
                     _sample_basis_indices,
@@ -1130,7 +1132,7 @@ class NumbaFixedPhotonEngine(NumpyFixedPhotonEngine):
             deferred_measurements=measurements,
             apply_matrix=partial(_apply_matrix_fixed_photon_numba, **threads),
             apply_channel=None,
-            measurement=_MeasurementKernels(
+            measurement=_MeasurementKernels.from_projection(
                 _fixed_photon_cdf,
                 partial(_project_fixed_photon_numba, **threads),
                 _sample_basis_indices,

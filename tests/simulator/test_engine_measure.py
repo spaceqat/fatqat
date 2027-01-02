@@ -55,7 +55,8 @@ def test_full_projection_produces_normalized_basis_state(outcome):
 
 
 @pytest.mark.parametrize("method", ["SV", "DM"])
-def test_partial_measurement_preserves_mixed_dimension_coherence(method):
+@pytest.mark.parametrize("runtime", ["numpy", "numba"])
+def test_partial_measurement_preserves_mixed_dimension_coherence(method, runtime):
     trit, bits = QuantumRegister(1, dim=3), QuantumRegister(2)
     bit_out, trit_out = ClassicalRegister(1), ClassicalRegister(1, dim=3)
     program = Program([trit, bits], [bit_out, trit_out])
@@ -64,7 +65,7 @@ def test_partial_measurement_preserves_mixed_dimension_coherence(method):
     initial = rng.normal(size=12) + 1j * rng.normal(size=12)
     initial /= np.linalg.norm(initial)
     result = (
-        Simulator(method, runtime="numpy")
+        Simulator(method, runtime=runtime)
         .run(
             program,
             initial_state=initial,
