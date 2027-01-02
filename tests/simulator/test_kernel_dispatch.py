@@ -314,17 +314,20 @@ def test_superop_csr_keeps_half_full_with_empty_rows(dim):
     assert _superop_csr(view) is None
 
 
-def test_dense_and_sparse_products_preserve_scattered_inputs():
+@pytest.mark.parametrize(("dim", "workers"), [(16, 1), (9, 2)])
+def test_dense_and_sparse_products_preserve_scattered_inputs(dim, workers):
     from fatqat.simulator._engine.numerics.numba_kernels._apply import _apply_matrix
     from fatqat.simulator._engine.numerics.numba_kernels._layouts import (
         _build_apply_layout,
     )
 
-    # The 65 independent inputs include a partial tile. Empty output rows
-    # overwrite amplitudes that later rows still need to read.
-    layout = _build_apply_layout((5, 16, 13), (1,), max_workers=1)
-    state = np.arange(65 * 16, dtype=complex).reshape(13, 16, 5)
-    matrix = np.arange(256, dtype=complex).reshape(16, 16) * 1j
+    # The 65 inputs leave a remainder even when split across workers.
+    # Empty output rows overwrite amplitudes that later rows still need.
+    layout = _build_apply_layout(
+        (5, dim, 13), (1,), max_workers=workers, force_parallel=True
+    )
+    state = np.arange(65 * dim, dtype=complex).reshape(13, dim, 5)
+    matrix = np.arange(dim**2, dtype=complex).reshape(dim, dim) * 1j
     matrix[::2] = 0
     expected = np.einsum("ij,ajb->aib", matrix, state)
     csr = _superop_csr(matrix)
